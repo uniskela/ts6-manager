@@ -1,267 +1,165 @@
-# Manual, maintainer-approved publish of a PRIVATE GHCR preview for Bridge-D1.
-# Lives on main only. Does not import Bridge-D1 runtime. Not called from Release Please.
-# Does not publish latest/stable or Docker Hub. Does not alter release image workflows.
-#
-# Trust model: docs/internal/discord-bridge-private-beta-publish.md
-# Reduced-trust private preview. Attestation proves GitHub signed these tarball
-# bytes for this workflow identity. It does not prove they were built from the
-# dispatch SHA. Do not treat this as production provenance.
+# Private qualification preview. The separate private repository stages the image.
+# GitHub signs the tarball digest and handoff record, not reproducible source provenance.
 name: Publish private-beta discord-bridge
 
 on:
   workflow_dispatch:
     inputs:
       commit:
-        description: Full 40-character SHA that must already be on draft PR 504
+        description: Exact approved full source SHA on draft PR 504
         required: true
         type: string
       confirm:
         description: Must equal publish-private-beta-<full-sha>
         required: true
         type: string
+      staging_run:
+        description: Owner-approved successful private build run ID
+        required: true
+        type: string
+      staging_artifact:
+        description: Owner-approved artifact ID from that run
+        required: true
+        type: string
 
 concurrency:
-  group: ghcr-discord-bridge-private-beta-${{ inputs.commit }}
+  group: ghcr-discord-bridge-private-beta
   cancel-in-progress: false
 
-permissions:
-  contents: read
+permissions: {}
 
 env:
-  IMAGE_NAME: ghcr.io/${{ github.repository_owner }}/ts6-manager/discord-bridge
-  PACKAGE_NAME: ts6-manager/discord-bridge
-  SOURCE_PR: "504"
-  PREDICATE_TYPE: https://github.com/uniskela/ts6-manager/private-beta-publish/v1
+  IMAGE_NAME: ghcr.io/uniskela/ts6-manager/discord-bridge
+  APPROVED_COMMIT: de2209cffe725385f137834c75845f0b2a77b1fd
+  APPROVED_TREE: b8cdc301febf0a2f5792a2726936ed1d839af96f
+  SOURCE_PR: '504'
+  STAGING_REPO: ${{ vars.D1_STAGING_REPO }}
+  STAGING_REPO_ID: ${{ vars.D1_STAGING_REPO_ID }}
+  STAGING_WORKFLOW_REF: ${{ vars.D1_STAGING_WORKFLOW_SHA }}
+  STAGING_WORKFLOW_ID: ${{ vars.D1_STAGING_WORKFLOW_ID }}
+  STAGING_ACTOR_ID: ${{ vars.D1_STAGING_ACTOR_ID }}
+  APPROVED_STAGING_RUN: ${{ vars.D1_APPROVED_STAGING_RUN }}
+  APPROVED_STAGING_ARTIFACT: ${{ vars.D1_APPROVED_STAGING_ARTIFACT }}
+  APPROVED_PUBLIC_WORKFLOW_SHA: ${{ vars.D1_PUBLIC_WORKFLOW_SHA }}
+  APPROVED_PUBLISH_ACTOR_ID: ${{ vars.D1_PUBLISH_DISPATCHER_ID }}
+  STAGING_RUN: ${{ inputs.staging_run }}
+  STAGING_ARTIFACT: ${{ inputs.staging_artifact }}
+  COMMIT: ${{ inputs.commit }}
+  CONFIRM: ${{ inputs.confirm }}
 
 jobs:
-  verify-and-build:
-    name: Verify SHA and build locally
-    if: github.repository == 'uniskela/ts6-manager' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
-    timeout-minutes: 45
-    permissions:
-      contents: read
-      pull-requests: read
-    outputs:
-      sha: ${{ steps.sha.outputs.sha }}
-      tag: ${{ steps.sha.outputs.tag }}
-    steps:
-      - name: Validate commit and confirm token
-        id: sha
-        env:
-          COMMIT: ${{ inputs.commit }}
-          CONFIRM: ${{ inputs.confirm }}
-        run: |
-          set -euo pipefail
-          if ! [[ "$COMMIT" =~ ^[0-9a-f]{40}$ ]]; then
-            echo "Expected a full 40-character lowercase SHA" >&2
-            exit 1
-          fi
-          expected="publish-private-beta-${COMMIT}"
-          if [ "$CONFIRM" != "$expected" ]; then
-            echo "confirm must be publish-private-beta-<full-sha>" >&2
-            exit 1
-          fi
-          echo "sha=${COMMIT}" >> "$GITHUB_OUTPUT"
-          echo "tag=private-beta-${COMMIT}" >> "$GITHUB_OUTPUT"
-
-      - name: Checkout workflow revision
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ github.sha }}
-          persist-credentials: false
-
-      - name: Verify commit belongs to PR 504
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          python3 scripts/ci/verify_private_beta_source.py \
-            --commit "${{ steps.sha.outputs.sha }}" \
-            --repo "${{ github.repository }}" \
-            --pr "${{ env.SOURCE_PR }}"
-
-      - name: Checkout approved commit
-        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          ref: ${{ steps.sha.outputs.sha }}
-          persist-credentials: false
-
-      - name: Verify exact HEAD
-        env:
-          COMMIT: ${{ steps.sha.outputs.sha }}
-        run: |
-          set -euo pipefail
-          got="$(git rev-parse HEAD)"
-          if [ "$got" != "$COMMIT" ]; then
-            echo "HEAD ${got} is not the approved commit" >&2
-            exit 1
-          fi
-
-      - name: Build image (no registry login)
-        env:
-          COMMIT: ${{ steps.sha.outputs.sha }}
-          TAG: ${{ steps.sha.outputs.tag }}
-        run: |
-          set -euo pipefail
-          docker build -f packages/discord-bridge/lab/Dockerfile \
-            --build-arg SOURCE_COMMIT="$COMMIT" \
-            -t "ts6-discord-bridge-private-beta:${COMMIT}" \
-            -t "${IMAGE_NAME}:${TAG}" \
-            .
-
-      - name: Save image tarball
-        env:
-          COMMIT: ${{ steps.sha.outputs.sha }}
-          TAG: ${{ steps.sha.outputs.tag }}
-        run: |
-          set -euo pipefail
-          mkdir -p verified-image
-          docker save \
-            "ts6-discord-bridge-private-beta:${COMMIT}" \
-            "${IMAGE_NAME}:${TAG}" \
-            | gzip > verified-image/image.tar.gz
-
-      - name: Upload image tarball
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: discord-bridge-private-beta
-          path: verified-image/image.tar.gz
-          if-no-files-found: error
-          retention-days: 3
-
-      - name: Container security and mount probe
-        env:
-          COMMIT: ${{ steps.sha.outputs.sha }}
-        run: |
-          set -euo pipefail
-          packages/discord-bridge/scripts/container-runtime-test.sh "ts6-discord-bridge-private-beta:${COMMIT}"
-          packages/discord-bridge/scripts/private-beta-container-test.sh "ts6-discord-bridge-private-beta:${COMMIT}"
-          rev="$(docker image inspect "ts6-discord-bridge-private-beta:${COMMIT}" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
-          [ "$rev" = "$COMMIT" ]
-
   attest:
-    name: Attest tarball without running PR or image code
+    name: Attest verified private image digest
     if: github.repository == 'uniskela/ts6-manager' && github.ref == 'refs/heads/main'
-    needs: verify-and-build
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
+    environment: discord-bridge-private-attest
     permissions:
       contents: read
       pull-requests: read
+      checks: read
+      statuses: read
       id-token: write
       attestations: write
     steps:
-      - name: Checkout workflow revision
+      - name: Require the approved workflow and dispatcher
+        env:
+          RUNNER_DEBUG_ENABLED: ${{ runner.debug }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_DEBUG_ENABLED" != 1
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$APPROVED_PUBLIC_WORKFLOW_SHA"
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR_ID" = "$APPROVED_PUBLISH_ACTOR_ID"
+          test "$GITHUB_ACTOR_ID" != 104075208
+
+      - name: Checkout trusted workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
 
-      - name: Re-verify commit belongs to PR 504
+      - name: Verify exact reviewed draft head, tree and CI
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          python3 scripts/ci/verify_private_beta_source.py \
-            --commit "${{ needs.verify-and-build.outputs.sha }}" \
-            --repo "${{ github.repository }}" \
-            --pr "${{ env.SOURCE_PR }}"
+        run: python3 scripts/ci/verify_private_beta_source.py source
 
-      - name: Download image tarball
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: discord-bridge-private-beta
-          path: verified-image
-
-      - name: Write GitHub-injected predicate
+      - name: Verify and retrieve exact private staging artifact
         env:
-          COMMIT: ${{ inputs.commit }}
-        run: |
-          python3 -c 'import json, os, pathlib; pathlib.Path("predicate.json").write_text(json.dumps({"source_sha": os.environ["COMMIT"], "source_pr": "504", "tag": "private-beta-" + os.environ["COMMIT"]}))'
+          GH_TOKEN: ${{ secrets.D1_STAGING_ACTIONS_READ }}
+        run: python3 scripts/ci/verify_confidential_private_beta_handoff.py staging-metadata
 
-      - name: Attest tarball to the GitHub-provided source SHA
+      - name: Bind the validated tarball to this dispatch
+        id: receipt
+        run: python3 scripts/ci/verify_confidential_private_beta_handoff.py staged-bytes
+
+      - name: Attest the verified subject digest only
         uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4.2.2
         with:
-          subject-path: verified-image/image.tar.gz
-          predicate-type: ${{ env.PREDICATE_TYPE }}
-          predicate-path: predicate.json
+          subject-name: image.tar.gz
+          subject-digest: ${{ steps.receipt.outputs.subject_digest }}
+          create-storage-record: false
+          push-to-registry: false
+          predicate-type: https://github.com/uniskela/ts6-manager/private-beta-publish/v1
+          predicate-path: ${{ runner.temp }}/verified-image/predicate.json
 
   publish:
-    name: Push attested artifact after approval
+    name: Verify and push after owner approval
     if: github.repository == 'uniskela/ts6-manager' && github.ref == 'refs/heads/main'
-    needs: [verify-and-build, attest]
+    needs: attest
     runs-on: ubuntu-latest
-    timeout-minutes: 30
+    timeout-minutes: 45
     environment: discord-bridge-private-beta
     permissions:
       contents: read
-      packages: write
       pull-requests: read
+      checks: read
+      statuses: read
+      actions: read
+      packages: write
       attestations: read
     steps:
-      - name: Refuse mutable tags
+      - name: Require the same approved workflow
         env:
-          TAG: ${{ needs.verify-and-build.outputs.tag }}
+          RUNNER_DEBUG_ENABLED: ${{ runner.debug }}
         run: |
           set -euo pipefail
-          case "$TAG" in
-            latest|stable|*public*|*manager*) echo "refusing tag $TAG" >&2; exit 1 ;;
-          esac
-          if [[ ! "$TAG" =~ ^private-beta-[0-9a-f]{40}$ ]]; then
-            echo "tag must be private-beta-<full-sha>" >&2
-            exit 1
-          fi
+          test "$RUNNER_DEBUG_ENABLED" != 1
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$APPROVED_PUBLIC_WORKFLOW_SHA"
 
-      - name: Checkout workflow revision
+      - name: Checkout trusted workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.sha }}
+          ref: ${{ github.workflow_sha }}
           persist-credentials: false
 
-      - name: Re-verify commit belongs to PR 504
+      - name: Verify owner approval for this run
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          python3 scripts/ci/verify_private_beta_source.py \
-            --commit "${{ needs.verify-and-build.outputs.sha }}" \
-            --repo "${{ github.repository }}" \
-            --pr "${{ env.SOURCE_PR }}"
+        run: python3 scripts/ci/verify_private_beta_source.py approval
 
-      - name: Download image tarball
-        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
-        with:
-          name: discord-bridge-private-beta
-          path: verified-image
-
-      - name: Verify GitHub attestation for this tarball
+      - name: Verify exact reviewed draft head, tree and CI
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          python3 scripts/ci/verify_private_beta_attestation.py \
-            --file verified-image/image.tar.gz \
-            --commit "${{ needs.verify-and-build.outputs.sha }}" \
-            --repo "${{ github.repository }}"
+        run: python3 scripts/ci/verify_private_beta_source.py source
 
-      - name: Require an already-private GHCR package
+      - name: Verify and retrieve exact private staging artifact
+        env:
+          GH_TOKEN: ${{ secrets.D1_STAGING_ACTIONS_READ }}
+        run: python3 scripts/ci/verify_confidential_private_beta_handoff.py staging-metadata
+
+      - name: Recompute the expected attestation from private bytes
+        run: python3 scripts/ci/verify_confidential_private_beta_handoff.py staged-bytes
+
+      - name: Verify attestation before loading or authenticating to GHCR
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          python3 scripts/ci/verify_private_beta_ghcr.py require-private \
-            --owner "${{ github.repository_owner }}" \
-            --name "${{ env.PACKAGE_NAME }}" \
-            --tag "${{ needs.verify-and-build.outputs.tag }}"
+        run: python3 scripts/ci/verify_confidential_private_beta_handoff.py attestation
 
-      - name: Load the attested image
-        env:
-          COMMIT: ${{ needs.verify-and-build.outputs.sha }}
-          TAG: ${{ needs.verify-and-build.outputs.tag }}
-        run: |
-          set -euo pipefail
-          gzip -dc verified-image/image.tar.gz | docker load
-          rev="$(docker image inspect "${IMAGE_NAME}:${TAG}" --format '{{index .Config.Labels "org.opencontainers.image.revision"}}')"
-          if [ "$rev" != "$COMMIT" ]; then
-            echo "loaded image revision ${rev} != ${COMMIT}" >&2
-            exit 1
-          fi
+      - name: Load and verify the attested image without executing it
+        run: python3 scripts/ci/verify_private_beta_registry_image.py local-image
 
       - name: Log in to GHCR
         uses: docker/login-action@8aa5831fb8d48d8f76594c7ddde61ae58019f550 # v4.8.0
@@ -270,42 +168,35 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Push commit-specific tag only
-        id: push
-        env:
-          TAG: ${{ needs.verify-and-build.outputs.tag }}
-          COMMIT: ${{ needs.verify-and-build.outputs.sha }}
-        run: |
-          set -euo pipefail
-          docker push "${IMAGE_NAME}:${TAG}"
-          echo "published ${IMAGE_NAME}:${TAG}"
-          echo "source=${COMMIT}"
-          echo "tag=${IMAGE_NAME}:${TAG}" >> "$GITHUB_STEP_SUMMARY"
-          echo "sha=${COMMIT}" >> "$GITHUB_STEP_SUMMARY"
-
-      - name: Record published digest
-        env:
-          TAG: ${{ needs.verify-and-build.outputs.tag }}
-        run: |
-          set -euo pipefail
-          digest="$(docker buildx imagetools inspect "${IMAGE_NAME}:${TAG}" --format '{{json .Manifest}}' | python3 -c 'import json,sys; print(json.load(sys.stdin).get("digest",""))')"
-          if [[ ! "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-            echo "missing image digest" >&2
-            exit 1
-          fi
-          echo "digest=${digest}"
-          echo "digest=${digest}" >> "$GITHUB_STEP_SUMMARY"
-          echo "pin=${IMAGE_NAME}@${digest}" >> "$GITHUB_STEP_SUMMARY"
-          echo "DIGEST=${digest}" >> "$GITHUB_ENV"
-
-      - name: Confirm private visibility and deny anonymous pull
-        if: ${{ always() && steps.push.outcome != 'skipped' }}
+      - name: Recheck source and require private package with unoccupied tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          python3 scripts/ci/verify_private_beta_ghcr.py verify-after-push \
-            --owner "${{ github.repository_owner }}" \
-            --name "${{ env.PACKAGE_NAME }}" \
-            --tag "${{ needs.verify-and-build.outputs.tag }}"
-          echo "digest=${DIGEST:-}"
-          echo "pin=${IMAGE_NAME}@${DIGEST:-}"
+          set -euo pipefail
+          python3 scripts/ci/verify_private_beta_source.py source
+          python3 scripts/ci/verify_private_beta_ghcr.py require-private \
+            --owner uniskela --name ts6-manager/discord-bridge --tag "private-beta-$APPROVED_COMMIT"
+
+      - name: Push commit-specific tag only
+        id: push
+        run: |
+          set -euo pipefail
+          umask 077
+          if ! docker push "$IMAGE_NAME:private-beta-$APPROVED_COMMIT" > "$RUNNER_TEMP/verified-image/push.log" 2>&1; then
+            echo "D1 push failed; inspect package state before any further attempt." >&2
+            exit 1
+          fi
+
+      - name: Verify published manifest, config and layers
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci/verify_private_beta_registry_image.py published-image
+
+      - name: Confirm private visibility and anonymous denial after any push attempt
+        if: ${{ always() && (steps.push.outcome == 'success' || steps.push.outcome == 'failure' || steps.push.outcome == 'cancelled') }}
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci/verify_private_beta_registry_image.py verify-privacy
+
+      - name: Report verified pin and metadata
+        run: python3 scripts/ci/verify_private_beta_registry_image.py publication-summary
