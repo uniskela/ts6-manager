@@ -957,11 +957,9 @@ export class VoiceBot extends EventEmitter {
             this.startAutoStopTimer();
           }
           return replaced;
-        } catch (streamErr: any) {
+        } catch {
           if (!current()) return replaced;
-          console.warn(
-            `[VoiceBot ${this.config.id}] YouTube stream failed for “${item.title}”, falling back to download: ${streamErr.message}`,
-          );
+          console.warn('[VoiceBot] Audio source fallback', { botId: this.config.id, reason: 'direct_stream_failed' });
         }
       }
 
@@ -994,7 +992,11 @@ export class VoiceBot extends EventEmitter {
     onOpenFailed?: () => void,
   ): Promise<boolean> {
     const owner = this.playbackOwner;
-    const stream = await this.pipeline.toPcmFileStream(input, startSeconds);
+    const remote = isRemoteInput(input);
+    const stream = await this.pipeline.toPcmFileStream(input, startSeconds).catch((error: unknown) => {
+      if (remote) throw new Error('Stream URL blocked or unavailable.');
+      throw error;
+    });
     if (owner !== this.playbackOwner) {
       // Playback was stopped or replaced while the URL was being validated.
       stream.kill();
@@ -1045,8 +1047,9 @@ export class VoiceBot extends EventEmitter {
       this.fileFfmpegEnded = true;
     });
 
-    stream.process.on('error', (err) => {
+    stream.process.on('error', (cause) => {
       if (epoch !== this.loopEpoch) return;
+      const err = remote ? new Error('Remote audio decoder failed.') : cause;
       this.clearTimer();
       this._fileStreamActive = false;
       this.streamKill = null;
@@ -1076,9 +1079,7 @@ export class VoiceBot extends EventEmitter {
   private playDownloadFallback(item: QueueItem, startSeconds = 0): void {
     const owner = this.playbackOwner;
     const current = () => owner === this.playbackOwner && this._nowPlaying === item;
-    console.warn(
-      `[VoiceBot ${this.config.id}] YouTube stream for “${item.title}” ended before any audio, falling back to download`,
-    );
+    console.warn('[VoiceBot] Audio source fallback', { botId: this.config.id, reason: 'empty_stream' });
     this.ensurePlayableFile(item)
       .then(async (filePath) => {
         if (!current()) return;
@@ -1201,11 +1202,13 @@ export class VoiceBot extends EventEmitter {
       return item.filePath;
     }
     if (!item.sourceUrl) {
-      throw new Error(`No media file for “${item.title}” and no source URL to download`);
+      throw new Error('No media file or source URL is available.');
     }
 
-    console.log(`[VoiceBot ${this.config.id}] On-demand download: ${item.title} (${item.sourceUrl})`);
-    const dl = await downloadYouTube(item.sourceUrl, MUSIC_DIR);
+    console.log('[VoiceBot] On-demand audio download', { botId: this.config.id });
+    const dl = await downloadYouTube(item.sourceUrl, MUSIC_DIR).catch(() => {
+      throw new Error('Media download failed.');
+    });
     item.filePath = dl.filePath;
     let fileSize: number | undefined;
     try {
