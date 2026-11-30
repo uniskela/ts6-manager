@@ -61,6 +61,8 @@ jobs:
       statuses: read
       id-token: write
       attestations: write
+    outputs:
+      subject_digest: ${{ steps.receipt.outputs.subject_digest }}
     steps:
       - name: Require the approved workflow and dispatcher
         env:
@@ -72,7 +74,7 @@ jobs:
           test "$GITHUB_WORKFLOW_SHA" = "$APPROVED_PUBLIC_WORKFLOW_SHA"
           test "$GITHUB_RUN_ATTEMPT" = 1
           test "$GITHUB_ACTOR_ID" = "$APPROVED_PUBLISH_ACTOR_ID"
-          test "$GITHUB_ACTOR_ID" != 104075208
+          test "$GITHUB_ACTOR_ID" = 104075208
 
       - name: Checkout trusted workflow revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -104,10 +106,23 @@ jobs:
           predicate-type: https://github.com/uniskela/ts6-manager/private-beta-publish/v1
           predicate-path: ${{ runner.temp }}/verified-image/predicate.json
 
+      - name: Show verified evidence for protected owner approval
+        env:
+          SUBJECT_DIGEST: ${{ steps.receipt.outputs.subject_digest }}
+        run: |
+          set -euo pipefail
+          printf 'Source %s\nPublisher %s\nStage run %s artifact %s\nTarball %s\n\n' \
+            "$APPROVED_COMMIT" "$APPROVED_PUBLIC_WORKFLOW_SHA" "$STAGING_RUN" "$STAGING_ARTIFACT" \
+            "$SUBJECT_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+          printf "Approval comment: \`D1 publish %s %s until <UTC expiry, YYYY-MM-DDTHH:MM:SSZ>\`\n" \
+            "$GITHUB_RUN_ID" "$SUBJECT_DIGEST" >> "$GITHUB_STEP_SUMMARY"
+
   publish:
     name: Verify and push after owner approval
     if: github.repository == 'uniskela/ts6-manager' && github.ref == 'refs/heads/main'
     needs: attest
+    env:
+      APPROVED_SUBJECT_DIGEST: ${{ needs.attest.outputs.subject_digest }}
     runs-on: ubuntu-latest
     timeout-minutes: 45
     environment: discord-bridge-private-beta
@@ -151,7 +166,13 @@ jobs:
         run: python3 scripts/ci/verify_confidential_private_beta_handoff.py staging-metadata
 
       - name: Recompute the expected attestation from private bytes
+        id: publish_receipt
         run: python3 scripts/ci/verify_confidential_private_beta_handoff.py staged-bytes
+
+      - name: Require the second tarball read to match the owner-approved digest
+        env:
+          VERIFIED_SUBJECT_DIGEST: ${{ steps.publish_receipt.outputs.subject_digest }}
+        run: test "$VERIFIED_SUBJECT_DIGEST" = "$APPROVED_SUBJECT_DIGEST"
 
       - name: Verify attestation before loading or authenticating to GHCR
         env:
@@ -168,12 +189,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Recheck source and require private package with unoccupied tag
+      - name: Recheck source, owner approval and private unoccupied tag
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           python3 scripts/ci/verify_private_beta_source.py source
+          python3 scripts/ci/verify_private_beta_source.py approval
           python3 scripts/ci/verify_private_beta_ghcr.py require-private \
             --owner uniskela --name ts6-manager/discord-bridge --tag "private-beta-$APPROVED_COMMIT"
 

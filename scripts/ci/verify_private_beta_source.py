@@ -7,6 +7,7 @@ import json
 import os
 import re
 import subprocess
+from datetime import datetime, timedelta, timezone
 
 REPO = "uniskela/ts6-manager"
 BRANCH = "bridge-d1/discord-voice-lab"
@@ -92,15 +93,18 @@ def verify_source(commit: str, confirm: str, approved: str, tree: str, api=gh_ap
         raise ValueError("unexpected legacy commit status; owner reconciliation required")
 
 
-def verify_approval(run: str, attempt: str, actor: str, approved_actor: str, api=gh_api) -> None:
+def verify_approval(
+    run: str, attempt: str, actor: str, approved_actor: str, subject_digest: str, api=gh_api, *, now=None
+) -> None:
     if (
         not re.fullmatch(r"[1-9][0-9]{0,19}", run)
         or not re.fullmatch(r"[1-9][0-9]{0,19}", actor)
         or attempt != "1"
         or actor != approved_actor
-        or int(actor) == OWNER_ID
+        or actor != str(OWNER_ID)
+        or not re.fullmatch(r"sha256:[0-9a-f]{64}", subject_digest)
     ):
-        raise ValueError("publication requires the approved first-run dispatcher distinct from the owner")
+        raise ValueError("publication requires the pinned owner, first attempt and verified tarball digest")
 
     reviews = api(f"repos/{REPO}/actions/runs/{run}/approvals")
     if not isinstance(reviews, list):
@@ -119,6 +123,16 @@ def verify_approval(run: str, attempt: str, actor: str, approved_actor: str, api
     ):
         raise ValueError("missing sole D1 owner approval for this run and environment")
 
+    comment = matching[0].get("comment")
+    expiry = r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"
+    grant = re.fullmatch(rf"D1 publish {run} {subject_digest} until ({expiry})", comment or "")
+    if not grant:
+        raise ValueError("owner approval must identify this run, tarball digest and UTC expiry")
+    expires_at = datetime.fromisoformat(grant[1].replace("Z", "+00:00"))
+    current_time = datetime.now(timezone.utc) if now is None else now
+    if not current_time < expires_at <= current_time + timedelta(hours=1):
+        raise ValueError("owner approval is expired or has an expiry more than one hour away")
+
 
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
@@ -130,7 +144,7 @@ def main() -> None:
             verify_source(env["COMMIT"], env["CONFIRM"], env["APPROVED_COMMIT"], env["APPROVED_TREE"])
         else:
             verify_approval(env["GITHUB_RUN_ID"], env["GITHUB_RUN_ATTEMPT"], env["GITHUB_ACTOR_ID"],
-                            env["APPROVED_PUBLISH_ACTOR_ID"])
+                            env["APPROVED_PUBLISH_ACTOR_ID"], env["APPROVED_SUBJECT_DIGEST"])
     except (OSError, KeyError, TypeError, ValueError, subprocess.TimeoutExpired):
         raise SystemExit(f"D1 {args.operation} verification failed") from None
     print(f"D1 {args.operation} verification passed")

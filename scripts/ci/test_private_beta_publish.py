@@ -8,6 +8,7 @@ import sys
 import tempfile
 import unittest
 import urllib.error
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -122,18 +123,30 @@ class SourceVerifyTests(unittest.TestCase):
             with self.subTest(path=path), self.assertRaises(ValueError):
                 self.check(routes)
 
-    def test_approval_requires_distinct_actor_and_exact_owner_environment(self):
+    def test_approval_requires_owner_first_attempt_and_exact_run_digest_grant(self):
         env = {"name": ENVIRONMENT, "id": ENVIRONMENT_ID}
-        valid = {"user": {"id": OWNER_ID}, "state": "approved", "environments": [env]}
+        owner = str(OWNER_ID)
+        digest = "sha256:" + "a" * 64
+        now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)
+        comment = f"D1 publish 321 {digest} until 2026-11-30T10:45:00Z"
+        valid = {"user": {"id": OWNER_ID}, "state": "approved", "environments": [env], "comment": comment}
         routes = {f"repos/{REPO}/actions/runs/321/approvals": [valid]}
-        verify_approval("321", "1", "12", "12", api=routes.__getitem__)
-        for attempt, actor, approved in (("2", "12", "12"), ("1", "12", "13"), ("1", str(OWNER_ID), str(OWNER_ID))):
-            with self.subTest(attempt=attempt, actor=actor), self.assertRaises(ValueError):
-                verify_approval("321", attempt, actor, approved, api=routes.__getitem__)
+        verify_approval("321", "1", owner, owner, digest, api=routes.__getitem__, now=now)
+
+        for attempt, actor, approved in (("2", owner, owner), ("1", "12", "12"), ("1", owner, "12")):
+            with self.subTest(attempt=attempt, actor=actor, approved=approved), self.assertRaises(ValueError):
+                verify_approval("321", attempt, actor, approved, digest, api=routes.__getitem__, now=now)
         for records in ([], [valid, valid], [dict(valid, state="rejected")],
                         [dict(valid, user={"id": 12})], [dict(valid, environments=[dict(env, id=1)])]):
             with self.subTest(records=records), self.assertRaises(ValueError):
-                verify_approval("321", "1", "12", "12", api=lambda _path: records)
+                verify_approval("321", "1", owner, owner, digest, api=lambda _path: records, now=now)
+        for altered in ("", comment.replace("321", "322"), comment.replace("a" * 64, "b" * 64),
+                        comment.replace("10:45", "10:00"), comment.replace("10:45", "11:01")):
+            with self.subTest(comment=altered), self.assertRaises(ValueError):
+                verify_approval(
+                    "321", "1", owner, owner, digest,
+                    api=lambda _path: [dict(valid, comment=altered)], now=now,
+                )
 
 
 class FakeResp:
