@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
 import { EventEmitter } from 'node:events';
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { PassThrough } from 'node:stream';
 import { describe, it } from 'node:test';
 import { VoiceBot } from './voice-bot.js';
@@ -7,6 +10,8 @@ import { VoiceBotManager } from './voice-bot-manager.js';
 import { MediaSessionConflictError } from './media-session.js';
 import { AppError } from '../middleware/error-handler.js';
 import { BYTES_PER_FRAME } from './audio/pipeline.js';
+import { setMediaEgressProxyForTests } from './egress/media-egress.js';
+import { MediaEgressProxy } from './egress/media-egress-proxy.js';
 
 function makeBot(id = 7, name = 'Bot'): VoiceBot {
   const bot = new VoiceBot({
@@ -580,5 +585,101 @@ describe('stop generation', () => {
     b.client.disconnect = () => {};
     await bot.stop();
     assert.notEqual(bot.stopGeneration, generation);
+  });
+});
+
+describe('on-demand audio diagnostics', () => {
+  it('keeps URL userinfo and signed queries out of download and resolver diagnostics', { skip: process.platform === 'win32' }, async (t) => {
+    const dir = await mkdtemp(join(tmpdir(), 'ts6-audio-diagnostics-'));
+    const executable = join(dir, 'yt-dlp');
+    const markerFile = join(dir, 'targets');
+    const originalPath = process.env.YT_DLP_PATH;
+    const originalMode = process.env.MEDIA_EGRESS_PROXY;
+    const userinfo = 'https://fixture:l1-synthetic-password@media.invalid/track';
+    const signed = 'https://www.youtube.com/watch?v=abcdefghijk&sig=l1-synthetic-signature';
+    t.after(async () => {
+      if (originalPath === undefined) delete process.env.YT_DLP_PATH;
+      else process.env.YT_DLP_PATH = originalPath;
+      if (originalMode === undefined) delete process.env.MEDIA_EGRESS_PROXY;
+      else process.env.MEDIA_EGRESS_PROXY = originalMode;
+      setMediaEgressProxyForTests(undefined);
+      await rm(dir, { recursive: true, force: true });
+    });
+
+    // The fixture records which source reached the downloader without networking.
+    await writeFile(executable, `#!${process.execPath}
+const fs = require('node:fs');
+const target = process.argv.at(-1);
+fs.appendFileSync(${JSON.stringify(markerFile)}, target === ${JSON.stringify(userinfo)} ? 'userinfo\\n' : 'youtube\\n');
+process.stderr.write(${JSON.stringify('ERROR: ' + userinfo + ' ' + signed)});
+process.exitCode = 1;
+`, { mode: 0o700 });
+    process.env.YT_DLP_PATH = executable;
+    process.env.MEDIA_EGRESS_PROXY = 'on';
+    const proxy = new MediaEgressProxy();
+    t.mock.method(proxy, 'issue', async () => ({
+      proxyUrl: 'http://127.0.0.1:1', redact: (value: string) => value, release() {},
+    }));
+    setMediaEgressProxyForTests(proxy);
+
+    const info = t.mock.method(console, 'log', () => {});
+    const warning = t.mock.method(console, 'warn', () => {});
+    const bot = makeBot();
+    const b = bot as any;
+    b.updateNowPlayingNickname = () => {};
+    b.resetNickname = () => {};
+    t.after(() => bot.clearPlayback());
+    const errors: string[] = [];
+    for (const url of [userinfo, signed]) {
+      await assert.rejects(
+        bot.play({ id: 'fixture', filePath: '', title: url, source: 'url', sourceUrl: url }),
+        (error: Error) => { errors.push(error.message); return true; },
+      );
+      assert.equal(bot.status, 'connected', 'failed playback resets the bot for the next track');
+    }
+    const captured = JSON.stringify([...info.mock.calls, ...warning.mock.calls].map((call) => call.arguments));
+    const containsSecret = (value: string) => value.includes('l1-synthetic-password') || value.includes('l1-synthetic-signature');
+    assert.equal(containsSecret(captured), false, 'logs must omit source URLs and URL-bearing titles');
+    assert.equal(errors.some(containsSecret), false, 'playback errors must omit subprocess URL details');
+    assert.deepEqual(errors, ['Media download failed.', 'Media download failed.']);
+    const targets = (await readFile(markerFile, 'utf8')).split('\n');
+    assert.ok(targets.includes('userinfo') && targets.includes('youtube'), 'both sources still reach the downloader');
+  });
+
+  it('sanitizes remote decoder setup and process errors while keeping local diagnostics', async (t) => {
+    const b = makeBot() as any;
+    const url = 'https://media.invalid/audio?token=l1-synthetic-decoder';
+    const error = new Error(`decoder failed on ${url}`);
+    t.after(() => b.stopPlayback());
+    b.pipeline.toPcmFileStream = async () => { throw error; };
+    await assert.rejects(b.startFileStream(url, 0), { message: 'Stream URL blocked or unavailable.' });
+    await assert.rejects(b.startFileStream('/fixture.opus', 0), (cause) => cause === error);
+
+    const process = new EventEmitter();
+    b.pipeline.toPcmFileStream = async () => ({ process, stdout: new PassThrough(), kill() {} });
+    await b.startFileStream(url, 0);
+    const emitted: Error[] = [];
+    b.on('error', (cause: Error) => emitted.push(cause));
+    process.emit('error', error);
+    assert.equal(emitted.length, 1);
+    assert.equal(emitted[0].message, 'Remote audio decoder failed.');
+  });
+
+  it('keeps URL-bearing titles out of asynchronous fallback warnings', async (t) => {
+    const bot = makeBot();
+    const b = bot as any;
+    const url = 'https://media.invalid/audio?token=l1-synthetic-fallback';
+    const warning = t.mock.method(console, 'warn', () => {});
+    const item = { id: 'fixture', filePath: '', title: url, source: 'url', sourceUrl: url };
+    b._status = 'playing';
+    b._nowPlaying = item;
+    b.ensurePlayableFile = async () => '/fixture.opus';
+    const opened: string[] = [];
+    b.startFileStream = async (input: string) => { opened.push(input); return true; };
+    t.after(() => b.stopPlayback());
+    b.playDownloadFallback(item);
+    await new Promise<void>(resolve => setImmediate(resolve));
+    assert.deepEqual(opened, ['/fixture.opus']);
+    assert.equal(JSON.stringify(warning.mock.calls.map((call) => call.arguments)).includes('l1-synthetic-fallback'), false);
   });
 });
