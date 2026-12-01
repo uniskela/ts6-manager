@@ -7,8 +7,7 @@ All notable changes to this opinionated fork of [clusterzx/ts6-manager](https://
 
 ### Bug Fixes
 
-* **media:** protect on-demand playback diagnostics ([c7aa0b9](https://github.com/uniskela/ts6-manager/commit/c7aa0b90792e92c51bf400867160d616269aa418))
-* **media:** protect on-demand playback diagnostics ([#720](https://github.com/uniskela/ts6-manager/issues/720)) ([6a7cedd](https://github.com/uniskela/ts6-manager/commit/6a7cedd37f3269dccbfd727dd63726c70a7dcfaa))
+* **media:** Sanitize on-demand audio diagnostics while preserving playback fallback ([#720](https://github.com/uniskela/ts6-manager/pull/720)).
 * **security:** remediate SonarCloud security findings ([#714](https://github.com/uniskela/ts6-manager/issues/714)) ([d0c7896](https://github.com/uniskela/ts6-manager/commit/d0c789609415b46da53bd182b3b2ac6da97701ce))
 
 ## [1.12.0](https://github.com/uniskela/ts6-manager/compare/v1.11.4...v1.12.0) (2026-11-26)
