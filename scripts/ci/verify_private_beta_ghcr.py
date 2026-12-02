@@ -19,6 +19,16 @@ import urllib.error
 import urllib.request
 
 
+MANIFEST_TYPES = (
+    "application/vnd.oci.image.manifest.v1+json",
+    "application/vnd.docker.distribution.manifest.v2+json",
+)
+INDEX_TYPES = (
+    "application/vnd.oci.image.index.v1+json",
+    "application/vnd.docker.distribution.manifest.list.v2+json",
+)
+
+
 def gh_api(path: str, runner=subprocess.run) -> object | None:
     proc = runner(["gh", "api", path], capture_output=True, text=True)
     err = (proc.stderr or "") + (proc.stdout or "")
@@ -57,14 +67,28 @@ def _versions(scope: str, owner: str, name: str, runner=subprocess.run) -> list[
     encoded = name.replace("/", "%2F")
     versions: list[dict] = []
     page = 1
+    seen: set[int] = set()
     while True:
         batch = gh_api(
             f"{scope}/{owner}/packages/container/{encoded}/versions?per_page=100&page={page}",
             runner=runner,
         )
-        if not isinstance(batch, list) or not batch:
-            break
-        versions.extend(item for item in batch if isinstance(item, dict))
+        if not isinstance(batch, list) or len(batch) > 100:
+            raise SystemExit("invalid or inaccessible GHCR versions page")
+        for item in batch:
+            if (
+                not isinstance(item, dict)
+                or type(item.get("id")) is not int
+                or item["id"] <= 0
+                or item["id"] in seen
+                or not isinstance(item.get("metadata"), dict)
+                or not isinstance(item["metadata"].get("container"), dict)
+                or not isinstance(item["metadata"]["container"].get("tags"), list)
+                or any(not isinstance(tag, str) or not tag for tag in item["metadata"]["container"]["tags"])
+            ):
+                raise SystemExit("invalid or repeated GHCR version record")
+            seen.add(item["id"])
+            versions.append(item)
         if len(batch) < 100:
             break
         page += 1
@@ -198,7 +222,7 @@ def anonymous_pull_denied(
     code = _status(
         url,
         {
-            "Accept": "application/vnd.oci.image.manifest.v1+json",
+            "Accept": ", ".join(MANIFEST_TYPES + INDEX_TYPES),
             "Authorization": f"Bearer {token}",
         },
         opener,

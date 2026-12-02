@@ -608,106 +608,64 @@ class PrivateBetaPublishTests(unittest.TestCase):
         for other in (self.release, self.publish):
             self.assertNotIn("publish-discord-bridge-private-beta", yaml.dump(other))
 
-    def test_build_cannot_write_packages_and_publish_needs_approval(self):
-        self.assertEqual(self.wf["permissions"], {"contents": "read"})
-        build = self.wf["jobs"]["verify-and-build"]
+    def test_public_jobs_separate_signing_and_protected_write(self):
+        self.assertEqual(self.wf["permissions"], {})
+        self.assertEqual(set(self.wf["jobs"]), {"attest", "publish"})
         attest = self.wf["jobs"]["attest"]
         publish = self.wf["jobs"]["publish"]
-        self.assertEqual(build["permissions"], {"contents": "read", "pull-requests": "read"})
-        self.assertNotEqual(build["permissions"].get("packages"), "write")
-        self.assertNotEqual(build["permissions"].get("id-token"), "write")
+        self.assertEqual(attest["environment"], "discord-bridge-private-attest")
         self.assertEqual(attest["permissions"]["id-token"], "write")
         self.assertEqual(attest["permissions"]["attestations"], "write")
-        self.assertNotEqual(attest["permissions"].get("packages"), "write")
+        self.assertNotIn("packages", attest["permissions"])
         self.assertEqual(publish["environment"], "discord-bridge-private-beta")
-        self.assertEqual(publish["needs"], ["verify-and-build", "attest"])
+        self.assertEqual(publish["needs"], "attest")
         self.assertEqual(publish["permissions"]["packages"], "write")
-        self.assertNotEqual(publish["permissions"].get("id-token"), "write")
+        self.assertNotIn("id-token", publish["permissions"])
         self.assertNotIn("contents: write", self.text)
-        for job in (build, attest, publish):
+        self.assertEqual(self.wf["concurrency"]["group"], "ghcr-discord-bridge-private-beta")
+        for job in (attest, publish):
             self.assertIn("refs/heads/main", job["if"])
+            checkout = next(step for step in job["steps"] if "actions/checkout@" in step.get("uses", ""))
+            self.assertEqual(checkout["with"]["ref"], "${{ github.workflow_sha }}")
+            self.assertEqual(checkout["with"]["persist-credentials"], "false")
+            retrieval = [step for step in job["steps"] if "secrets.D1_STAGING_ACTIONS_READ" in str(step)]
+            self.assertEqual(len(retrieval), 1)
+            self.assertTrue(retrieval[0]["run"].endswith(" staging-metadata"))
 
-    def test_publish_loads_the_artifact_and_never_rebuilds(self):
-        publish = self.wf["jobs"]["publish"]
-        runs = "\n".join(step.get("run", "") for step in publish["steps"])
-        uses = [step.get("uses", "") for step in publish["steps"]]
-        self.assertTrue(any("download-artifact@" in item for item in uses))
-        checkout = [step for step in publish["steps"] if "actions/checkout@" in step.get("uses", "")]
-        self.assertEqual(len(checkout), 1)
-        self.assertEqual(checkout[0]["with"]["ref"], "${{ github.sha }}")
-        self.assertNotIn("inputs.commit", yaml.dump(checkout[0]))
-        self.assertIn("docker load", runs)
-        self.assertNotRegex(runs, r"docker build(?!x)")
-        self.assertNotIn("docker run", runs)
-        self.assertNotIn("packages/discord-bridge/scripts/", runs)
-        self.assertIn("verify_private_beta_attestation.py", runs)
-        self.assertIn("verify-after-push", runs)
-        self.assertIn("require-private", runs)
-        self.assertNotIn("-f visibility=private", self.text)
-        push = next(step for step in publish["steps"] if step.get("name") == "Push commit-specific tag only")
-        confirm = next(
-            step
-            for step in publish["steps"]
-            if step.get("name") == "Confirm private visibility and deny anonymous pull"
-        )
-        self.assertEqual(push.get("id"), "push")
-        self.assertIn("always()", confirm.get("if", ""))
-        self.assertIn("steps.push.outcome != 'skipped'", confirm.get("if", ""))
-        self.assertNotIn("provenance.json", runs)
-        self.assertIn("private-beta-", runs)
-        self.assertNotIn(":latest", runs)
-        self.assertNotIn("dockerhub", yaml.dump(self.wf).lower())
-
-    def test_confirm_token_requires_the_full_sha(self):
-        guard = next(
-            step
-            for step in self.wf["jobs"]["verify-and-build"]["steps"]
-            if step.get("name") == "Validate commit and confirm token"
-        )
-        sha = "9ea992fe84203c7cf5b6b89c6a2a876c25a297b3"
-        accepted = [(sha, f"publish-private-beta-{sha}")]
-        rejected = [
-            (sha, "publish-private-beta-deadbeef"),
-            ("deadbeef", f"publish-private-beta-{'d' * 40}"),
-            (sha.upper(), f"publish-private-beta-{sha.upper()}"),
-            ("", f"publish-private-beta-{sha}"),
-        ]
-        for commit, confirm, ok in [(c, t, True) for c, t in accepted] + [(c, t, False) for c, t in rejected]:
-            with self.subTest(commit=commit, confirm=confirm), tempfile.NamedTemporaryFile("w") as out:
-                result = subprocess.run(
-                    ["bash", "-c", guard["run"]],
-                    env={**os.environ, "COMMIT": commit, "CONFIRM": confirm, "GITHUB_OUTPUT": out.name},
-                    capture_output=True,
-                    timeout=5,
-                )
-                self.assertEqual(result.returncode == 0, ok, result.stderr)
-
-    def test_attest_job_never_runs_pr_or_image_code(self):
+    def test_public_jobs_never_build_execute_or_upload_the_image(self):
+        self.assertNotIn("upload-artifact", self.text)
+        self.assertNotIn("actions/cache", self.text)
+        self.assertNotIn("docker build", self.text)
+        self.assertNotIn("docker run", self.text)
+        self.assertNotIn("packages/discord-bridge/scripts/", self.text)
+        self.assertNotIn(":latest", self.text)
+        self.assertNotIn("dockerhub", self.text.lower())
         attest = self.wf["jobs"]["attest"]
-        blob = yaml.dump(attest)
-        runs = "\n".join(step.get("run", "") for step in attest["steps"])
-        checkout = [step for step in attest["steps"] if "actions/checkout@" in step.get("uses", "")]
-        self.assertEqual(len(checkout), 1)
-        self.assertEqual(checkout[0]["with"]["ref"], "${{ github.sha }}")
-        self.assertIn("actions/attest@", " ".join(step.get("uses", "") for step in attest["steps"]))
-        self.assertIn("inputs.commit", blob)
-        self.assertIn("predicate.json", blob)
-        self.assertNotIn("docker", runs.lower())
-        self.assertNotIn("packages/discord-bridge", blob)
-        self.assertNotIn("provenance.json", blob)
+        action = next(step["with"] for step in attest["steps"] if "actions/attest@" in step.get("uses", ""))
+        self.assertNotIn("subject-path", action)
+        self.assertEqual(action["subject-digest"], "${{ steps.receipt.outputs.subject_digest }}")
+        self.assertEqual(action["push-to-registry"], "false")
+        self.assertEqual(action["create-storage-record"], "false")
 
-    def test_build_saves_a_tarball_without_self_checksum_trust(self):
-        names = [step.get("name") for step in self.wf["jobs"]["verify-and-build"]["steps"]]
-        self.assertLess(names.index("Save image tarball"), names.index("Upload image tarball"))
-        self.assertLess(names.index("Upload image tarball"), names.index("Container security and mount probe"))
-        save = next(
-            step
-            for step in self.wf["jobs"]["verify-and-build"]["steps"]
-            if step.get("name") == "Save image tarball"
-        )
-        self.assertIn("docker save", save["run"])
-        self.assertNotIn("sha256sum", save["run"])
-        self.assertNotIn("provenance.json", save["run"])
+    def test_publish_reaches_ghcr_only_after_approval_and_artifact_verification(self):
+        steps = self.wf["jobs"]["publish"]["steps"]
+        runs = [step.get("run", "").strip() for step in steps]
+
+        def step_index(command):
+            return next(i for i, run in enumerate(runs) if run.endswith(command))
+
+        login = next(i for i, step in enumerate(steps) if "docker/login-action@" in step.get("uses", ""))
+        push = next(i for i, step in enumerate(steps) if step.get("id") == "push")
+        self.assertLess(step_index(" approval"), step_index(" staging-metadata"))
+        self.assertLess(step_index(" staging-metadata"), step_index(" staged-bytes"))
+        self.assertLess(step_index(" staged-bytes"), step_index(" attestation"))
+        self.assertLess(step_index(" attestation"), step_index(" local-image"))
+        self.assertLess(step_index(" local-image"), login)
+        self.assertIn("require-private", runs[push - 1])
+        self.assertIn('docker push "$IMAGE_NAME:private-beta-$APPROVED_COMMIT"', runs[push])
+        self.assertLess(push, step_index(" published-image"))
+        self.assertLess(step_index(" published-image"), step_index(" verify-privacy"))
+        self.assertLess(step_index(" verify-privacy"), step_index(" publication-summary"))
 
 
 if __name__ == "__main__":

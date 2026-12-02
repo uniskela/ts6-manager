@@ -3,13 +3,12 @@
 from __future__ import annotations
 
 import json
-import os
-import stat
 import subprocess
 import sys
 import tempfile
 import unittest
 import urllib.error
+from datetime import datetime, timezone
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -32,7 +31,7 @@ from verify_private_beta_ghcr import (
     seal_or_retract,
     verify_after_push,
 )
-from verify_private_beta_source import verify_source
+from verify_private_beta_source import CHECKS, ENVIRONMENT, ENVIRONMENT_ID, OWNER_ID, verify_approval, verify_source
 
 
 ROOT = Path(__file__).resolve().parents[2]
@@ -43,15 +42,6 @@ WORKFLOW = ROOT / ".github/workflows/publish-discord-bridge-private-beta.yml"
 
 def workflow():
     return yaml.load(WORKFLOW.read_text(), Loader=yaml.BaseLoader)
-
-
-def expand_run(text: str, commit: str = COMMIT) -> str:
-    return (
-        text.replace("${{ steps.sha.outputs.sha }}", commit)
-        .replace("${{ needs.verify-and-build.outputs.sha }}", commit)
-        .replace("${{ github.repository }}", REPO)
-        .replace("${{ env.SOURCE_PR }}", "504")
-    )
 
 
 class FakeProc(SimpleNamespace):
@@ -72,96 +62,91 @@ class FakeGh:
         return FakeProc(returncode=0, stdout=json.dumps(value), stderr="")
 
 
-def pr_routes(state="open", head=REPO, commits=None):
-    if commits is None:
-        commits = [COMMIT]
+def source_routes():
+    root = f"repos/{REPO}"
+    repo = {"full_name": REPO}
+    checks = [
+        {"id": key, "name": name, "app": {"slug": app}, "conclusion": conclusion,
+         "head_sha": COMMIT, "status": "completed"}
+        for key, (name, app, conclusion) in CHECKS.items()
+    ]
     return {
-        f"repos/{REPO}/pulls/504": {"state": state, "head": {"repo": {"full_name": head}}},
-        f"repos/{REPO}/pulls/504/commits?per_page=100&page=1": [{"sha": sha} for sha in commits],
+        f"{root}/pulls/504": {
+            "state": "open", "draft": True, "base": {"ref": "main", "repo": repo},
+            "head": {"ref": "bridge-d1/discord-voice-lab", "sha": COMMIT, "repo": repo},
+        },
+        f"{root}/commits/{COMMIT}": {"sha": COMMIT, "commit": {"tree": {"sha": TREE}}},
+        f"{root}/commits/{COMMIT}/check-runs?per_page=100&filter=latest": {
+            "total_count": len(checks), "check_runs": checks,
+        },
+        f"{root}/commits/{COMMIT}/status?per_page=100": {"sha": COMMIT, "total_count": 0, "statuses": []},
     }
 
 
-def write_fake_gh(directory: Path, routes: dict) -> None:
-    payload = json.dumps(routes)
-    path = directory / "gh"
-    path.write_text(
-        "#!/usr/bin/env python3\n"
-        "import json, sys\n"
-        f"routes = json.loads({payload!r})\n"
-        "path = sys.argv[-1]\n"
-        "if path not in routes or routes[path] is None:\n"
-        "    sys.stderr.write('gh: Not Found (HTTP 404)\\n')\n"
-        "    sys.exit(1)\n"
-        "json.dump(routes[path], sys.stdout)\n"
-    )
-    path.chmod(path.stat().st_mode | stat.S_IEXEC)
-
-
-def run_workflow_step(run: str, routes: dict, commit: str = COMMIT) -> subprocess.CompletedProcess:
-    with tempfile.TemporaryDirectory() as tmp:
-        bindir = Path(tmp)
-        write_fake_gh(bindir, routes)
-        env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}", "GH_TOKEN": "x"}
-        return subprocess.run(
-            ["bash", "-c", expand_run(run, commit)],
-            cwd=ROOT,
-            env=env,
-            capture_output=True,
-            text=True,
-            timeout=10,
-            input='{"state":"closed","head":{"repo":{"full_name":"evil/fork"}}}',
-        )
+TREE = "1234567890abcdef1234567890abcdef12345678"
 
 
 class SourceVerifyTests(unittest.TestCase):
-    def test_accepts_open_same_repo_commit(self):
-        msg = verify_source(COMMIT, REPO, "504", runner=FakeGh(pr_routes()))
-        self.assertIn(COMMIT, msg)
+    def check(self, routes=None):
+        verify_source(COMMIT, f"publish-private-beta-{COMMIT}", COMMIT, TREE, api=(routes or source_routes()).__getitem__)
 
-    def test_rejects_closed_pr_wrong_repo_and_foreign_commit(self):
+    def test_exact_source_and_checks_pass(self):
+        self.check()
+
+    def test_rejects_short_or_wrong_dispatch_and_confirm(self):
+        for commit, confirm in (("aaaa", f"publish-private-beta-{COMMIT}"), (COMMIT, "wrong")):
+            with self.subTest(commit=commit), self.assertRaises(ValueError):
+                verify_source(commit, confirm, COMMIT, TREE, api=source_routes().__getitem__)
+
+    def test_rejects_draft_head_branch_tree_and_check_changes(self):
+        root = f"repos/{REPO}"
         cases = [
-            ("505", FakeGh(pr_routes())),
-            ("504", FakeGh(pr_routes(state="closed"))),
-            ("504", FakeGh(pr_routes(head="evil/fork"))),
-            ("504", FakeGh(pr_routes(commits=["deadbeef" * 5]))),
+            (f"{root}/pulls/504", ("state",), "closed"),
+            (f"{root}/pulls/504", ("draft",), False),
+            (f"{root}/pulls/504", ("head", "ref"), "other"),
+            (f"{root}/pulls/504", ("head", "repo", "full_name"), "other/project"),
+            (f"{root}/pulls/504", ("head", "sha"), "a" * 40),
+            (f"{root}/commits/{COMMIT}", ("commit", "tree", "sha"), "b" * 40),
+            (f"{root}/commits/{COMMIT}/check-runs?per_page=100&filter=latest", ("total_count",), 1000),
+            (f"{root}/commits/{COMMIT}/check-runs?per_page=100&filter=latest", ("check_runs", 0, "id"), 9),
+            (f"{root}/commits/{COMMIT}/check-runs?per_page=100&filter=latest", ("check_runs", 0, "app", "slug"), "other"),
+            (f"{root}/commits/{COMMIT}/check-runs?per_page=100&filter=latest", ("check_runs", 0, "status"), "in_progress"),
+            (f"{root}/commits/{COMMIT}/check-runs?per_page=100&filter=latest", ("check_runs", 0, "conclusion"), "skipped"),
+            (f"{root}/commits/{COMMIT}/status?per_page=100", ("total_count",), 1),
         ]
-        for pr, runner in cases:
-            with self.subTest(pr=pr), self.assertRaises(SystemExit):
-                verify_source(COMMIT, REPO, pr, runner=runner)
+        for route, path, altered in cases:
+            routes = source_routes()
+            node = routes[route]
+            for part in path[:-1]:
+                node = node[part]
+            node[path[-1]] = altered
+            with self.subTest(path=path), self.assertRaises(ValueError):
+                self.check(routes)
 
+    def test_approval_requires_owner_first_attempt_and_exact_run_digest_grant(self):
+        env = {"name": ENVIRONMENT, "id": ENVIRONMENT_ID}
+        owner = str(OWNER_ID)
+        digest = "sha256:" + "a" * 64
+        now = datetime(2026, 11, 30, 10, tzinfo=timezone.utc)
+        comment = f"D1 publish 321 {digest} until 2026-11-30T10:45:00Z"
+        valid = {"user": {"id": OWNER_ID}, "state": "approved", "environments": [env], "comment": comment}
+        routes = {f"repos/{REPO}/actions/runs/321/approvals": [valid]}
+        verify_approval("321", "1", owner, owner, digest, api=routes.__getitem__, now=now)
 
-class WorkflowSourceStepTests(unittest.TestCase):
-    def setUp(self):
-        jobs = workflow()["jobs"]
-        self.steps = []
-        for name in ("verify-and-build", "attest", "publish"):
-            for step in jobs[name]["steps"]:
-                if step.get("name") in (
-                    "Verify commit belongs to PR 504",
-                    "Re-verify commit belongs to PR 504",
-                ):
-                    self.steps.append((name, step["run"]))
-        self.assertEqual(len(self.steps), 3)
-
-    def test_all_jobs_accept_valid_pr_metadata_even_if_stdin_is_poisoned(self):
-        routes = pr_routes()
-        for job, run in self.steps:
-            with self.subTest(job=job):
-                result = run_workflow_step(run, routes)
-                self.assertEqual(result.returncode, 0, result.stderr)
-                self.assertIn(COMMIT, result.stdout)
-
-    def test_all_jobs_reject_invalid_pr_wrong_repo_and_unauthorised_commit(self):
-        cases = {
-            "closed": pr_routes(state="closed"),
-            "wrong_repo": pr_routes(head="evil/fork"),
-            "foreign_commit": pr_routes(commits=["aa" * 20]),
-        }
-        for job, run in self.steps:
-            for label, routes in cases.items():
-                with self.subTest(job=job, case=label):
-                    result = run_workflow_step(run, routes)
-                    self.assertNotEqual(result.returncode, 0, result.stdout)
+        for attempt, actor, approved in (("2", owner, owner), ("1", "12", "12"), ("1", owner, "12")):
+            with self.subTest(attempt=attempt, actor=actor, approved=approved), self.assertRaises(ValueError):
+                verify_approval("321", attempt, actor, approved, digest, api=routes.__getitem__, now=now)
+        for records in ([], [valid, valid], [dict(valid, state="rejected")],
+                        [dict(valid, user={"id": 12})], [dict(valid, environments=[dict(env, id=1)])]):
+            with self.subTest(records=records), self.assertRaises(ValueError):
+                verify_approval("321", "1", owner, owner, digest, api=lambda _path: records, now=now)
+        for altered in ("", comment.replace("321", "322"), comment.replace("a" * 64, "b" * 64),
+                        comment.replace("10:45", "10:00"), comment.replace("10:45", "11:01")):
+            with self.subTest(comment=altered), self.assertRaises(ValueError):
+                verify_approval(
+                    "321", "1", owner, owner, digest,
+                    api=lambda _path: [dict(valid, comment=altered)], now=now,
+                )
 
 
 class FakeResp:
@@ -199,8 +184,13 @@ PKG = "users/uniskela/packages/container/ts6-manager%2Fdiscord-bridge"
 PKG_VERSIONS = f"{PKG}/versions?per_page=100&page=1"
 
 
+def private_package():
+    return {"visibility": "private", "name": "ts6-manager/discord-bridge", "package_type": "container",
+            "owner": {"login": "uniskela"}}
+
+
 def private_pkg_gh(**extra):
-    routes = {PKG: {"visibility": "private"}, **extra}
+    routes = {PKG: private_package(), **extra}
     return FakeGh(routes)
 
 
@@ -227,14 +217,9 @@ class GhcrTests(unittest.TestCase):
         )
         with self.assertRaises(SystemExit):
             require_private_package("uniskela", "ts6-manager/discord-bridge", tag, runner=public)
-        taken = FakeGh(
-            {
-                f"users/uniskela/packages/container/ts6-manager%2Fdiscord-bridge": {"visibility": "private"},
-                f"users/uniskela/packages/container/ts6-manager%2Fdiscord-bridge/versions?per_page=100&page=1": [
-                    {"metadata": {"container": {"tags": [tag]}}}
-                ],
-            }
-        )
+        taken = private_pkg_gh(**{PKG_VERSIONS: [
+            {"id": 1, "metadata": {"container": {"tags": [tag]}}},
+        ]})
         with self.assertRaises(SystemExit):
             require_private_package("uniskela", "ts6-manager/discord-bridge", tag, runner=taken)
 
@@ -571,26 +556,42 @@ class GhcrTests(unittest.TestCase):
             )
         self.assertIn("DELETE failed", str(exc.exception))
 
-    def test_post_push_privacy_runs_when_digest_inspect_fails(self):
-        publish = workflow()["jobs"]["publish"]
-        steps = {step.get("name"): step for step in publish["steps"]}
-        push = steps["Push commit-specific tag only"]
-        digest = steps["Record published digest"]
-        confirm = steps["Confirm private visibility and deny anonymous pull"]
-        names = [step.get("name") for step in publish["steps"]]
-        self.assertEqual(push.get("id"), "push")
+    def test_version_pages_fail_closed_and_check_past_first_page(self):
+        def version(identity, *tags):
+            return {"id": identity, "metadata": {"container": {"tags": list(tags)}}}
+
+        tag = f"private-beta-{COMMIT}"
+        page1 = [version(number) for number in range(1, 101)]
+        page2 = PKG_VERSIONS[:-1] + "2"
+        require_private_package("uniskela", "ts6-manager/discord-bridge", tag,
+                                runner=private_pkg_gh(**{PKG_VERSIONS: page1, page2: []}))
+        for response in (None, {"message": "Forbidden"}, [version(101, tag)], [version(1)], [{"id": 101}]):
+            with self.subTest(response=response), self.assertRaises(SystemExit):
+                require_private_package("uniskela", "ts6-manager/discord-bridge", tag,
+                                        runner=private_pkg_gh(**{PKG_VERSIONS: page1, page2: response}))
+        for status in (403, 404, 429):
+            def denied(args, capture_output=True, text=True):
+                if args[-1] == PKG:
+                    return private_pkg_gh()(args)
+                return FakeProc(returncode=1, stdout="", stderr=f"HTTP {status}")
+
+            with self.subTest(status=status), self.assertRaises(SystemExit):
+                require_private_package("uniskela", "ts6-manager/discord-bridge", tag, runner=denied)
+
+    def test_post_push_privacy_runs_even_when_verification_fails(self):
+        steps = workflow()["jobs"]["publish"]["steps"]
+        runs = [step.get("run", "") for step in steps]
+        push = next(step for step in steps if step.get("id") == "push")
+        manifest = next(step for step in steps if step.get("run", "").endswith(" published-image"))
+        privacy = next(step for step in steps if step.get("run", "").endswith(" verify-privacy"))
         self.assertIn("docker push", push["run"])
-        self.assertNotIn("imagetools inspect", push["run"])
-        self.assertIn("imagetools inspect", digest["run"])
-        self.assertIsNone(digest.get("if"))
-        self.assertLess(names.index("Push commit-specific tag only"), names.index("Record published digest"))
-        self.assertLess(names.index("Record published digest"), names.index("Confirm private visibility and deny anonymous pull"))
-        condition = confirm.get("if", "")
-        self.assertIn("always()", condition)
-        self.assertIn("steps.push.outcome", condition)
-        self.assertIn("skipped", condition)
-        self.assertIn("verify-after-push", confirm["run"])
-        self.assertNotIn("anonymous-denied", confirm["run"])
+        self.assertIn('2>&1', push["run"])
+        self.assertLess(steps.index(push), steps.index(manifest))
+        self.assertLess(steps.index(manifest), steps.index(privacy))
+        self.assertIn("always()", privacy["if"])
+        for outcome in ("success", "failure", "cancelled"):
+            self.assertIn(f"steps.push.outcome == '{outcome}'", privacy["if"])
+        self.assertTrue(runs[-1].endswith(" publication-summary"))
 
 
 class VerifyGh:
