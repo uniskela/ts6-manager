@@ -569,7 +569,7 @@ export default function Files() {
 
       {/* Info notice */}
       <p className="text-xs text-muted-foreground text-center">
-        File upload/download is not available via WebQuery API. Use the TS6 client for file transfers.
+        File upload/download is not available via WebQuery API. Use the TS6 client for file transfers. From client 6.0.0-beta5.2, a download keeps an existing file of the same name, and office documents and applications are shown in their folder.
       </p>
 
       {/* Create Directory Dialog */}

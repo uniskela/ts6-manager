@@ -35,7 +35,7 @@ Icons travel over the server's SSH query connection and TeamSpeak's file-transfe
 
 TS6 channels can show a banner image. Instead of hosting the image elsewhere, an administrator can upload it in the channel's **Edit** dialog under **Hosted banners**. The manager stores the image (PNG, JPEG, GIF or WebP, at most 5 MB, up to 100 banners) in its data volume and fills **Banner image URL** with a public link such as `https://ts6.example.com/api/banners/<id>.png`. Saving the channel sends that link to TeamSpeak. One hosted banner can be used by any number of channels.
 
-TeamSpeak clients download the image themselves, so the link must use an address they can reach. Set it once in the picker (**Public URL of this manager**, asked for after the first upload), or with the `PUBLIC_URL` environment variable; the saved setting wins. Include a path prefix if the manager is served under one. It is the manager's own address, not an image link: to use an image hosted elsewhere, paste its link into **Banner image URL** instead. The `/api/banners/` route is public and serves only the uploaded images under their random names. Deleting a hosted banner breaks the banner on every channel still using it.
+TeamSpeak clients download the image themselves, so the link must use an address they can reach. TeamSpeak client 6.0.0-beta5.2 loads remote images only over HTTPS, so use an `https://` public URL and an `https://` link when the image is hosted elsewhere. Set the public URL once in the picker (**Public URL of this manager**, asked for after the first upload), or with the `PUBLIC_URL` environment variable; the saved setting wins. Include a path prefix if the manager is served under one. It is the manager's own address, not an image link: to use an image hosted elsewhere, paste its link into **Banner image URL** instead. The `/api/banners/` route is public and serves only the uploaded images under their random names. Deleting a hosted banner breaks the banner on every channel still using it. See [Client 6.0.0-beta5.2](teamspeak-compatibility.md#client-600-beta52).
 
 Human and bot counts exclude ServerQuery sessions by default. Administrators can persistently enable **Show Query clients** when diagnostics require them.
 
@@ -84,7 +84,7 @@ On TeamSpeak 6.0.0-beta14, channel file names are UTF-8. Files an older server s
 
 The UI includes:
 
-- channel file browsing (create/delete via SSH Query; upload/download still use the TeamSpeak client);
+- channel file browsing (create/delete via SSH Query; upload/download still use the TeamSpeak client). From TeamSpeak client 6.0.0-beta5.2, a download keeps an existing file of the same name, and office documents and applications are shown in their folder instead of opening;
 - action-local warnings that browsing a folder does **not** confirm permission to create or delete files;
 - demand-driven **storage summaries** via **manual Refresh** only (not on Files page entry — a multi-channel `ftgetfilelist` burst trips Query flood and drops SSH browse; also not after PWA recovery, file mutations, or channel-list changes alone); at most 256 channels are scanned per pass, with remaining channels labelled **Not scanned.**; channels show **Not checked.** until Refresh;
 - file create/delete actions bound to the connection, virtual server, channel, and path captured when the dialog opened — switching servers cannot redirect a pending confirmation;
