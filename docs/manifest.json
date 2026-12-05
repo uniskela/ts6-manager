@@ -84,6 +84,20 @@
       "kind": "doc"
     },
     {
+      "source": "docs/public/local-media-playback.md",
+      "slug": "local-media-playback",
+      "title": "Local media playback",
+      "group": "Using TS6 Manager",
+      "kind": "doc"
+    },
+    {
+      "source": "docs/public/native-live-streaming.md",
+      "slug": "native-live-streaming",
+      "title": "Native Windows live streaming",
+      "group": "Using TS6 Manager",
+      "kind": "doc"
+    },
+    {
       "source": "docs/public/environment-variables.md",
       "slug": "environment-variables",
       "title": "Environment variables",
