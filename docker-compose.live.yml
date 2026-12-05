@@ -19,6 +19,8 @@ services:
           create_host_path: false
       - type: tmpfs
         target: /run/ts6-live-firewall
+        tmpfs:
+          mode: 0700
 
   sidecar:
     environment:

@@ -13,10 +13,11 @@ import { lookup } from 'node:dns/promises';
 import { isIP as firewallIsIP } from 'node:net';
 import { readFileSync as firewallReadFile } from 'node:fs';
 import { IngressBitrate, ingressLimitKbps } from '../live-streaming/ingress-bitrate.js';
-import { writeFileSync, renameSync } from 'node:fs';
+import { writeRuntimeFile } from '../live-streaming/runtime-files.js';
 import { addressRateKey } from '../utils/client-address.js';
 import { authenticateProxyIp } from '../live-streaming/proxy-auth.js';
 import { BoundedRateLimitStore } from '../utils/rate-windows.js';
+
 
 function configuredPublicOrigin(): string {
   const raw = process.env.TS6_LIVE_PUBLIC_URL?.trim();
@@ -1238,8 +1239,7 @@ function writeFirewallSnapshot() {
       : Math.min(g.deadline,videoLease?.expiresAt??0,g.entry.expiresAt,now+30_000);
     if (expiry>now) data={ip:g.firewallIp,expiresAt:expiry};
   }
-  writeFileSync('/run/ts6-live-firewall/grant.json.tmp',JSON.stringify(data),{mode:0o600});
-  renameSync('/run/ts6-live-firewall/grant.json.tmp','/run/ts6-live-firewall/grant.json');
+  writeRuntimeFile('grant.json', JSON.stringify(data));
 }
 async function issuePublisher(s:InternalServices,k:string,entry:ReadSession,input:LeaseAction,channelId:number,proofExpiry:number,res:Response) {
   const firewallIp=firewallClientIp(res);
@@ -1335,8 +1335,7 @@ const ingestTimer=setInterval(()=>{
     if (t && t===observedStream && secureIngestEnabled() && (!publisherGrant || !grantAlive(publisherGrant) || !all.find(x=>x.kind==='rtmps')?.items.some(x=>x.id===publisherGrant?.publisherId))) endInternal(t,!publisherGrant?'publisher_missing':!grantAlive(publisherGrant)?'publisher_invalid':'publisher_connection_missing');
     writeFirewallSnapshot();
     // Fresh only after a successful Control API sweep, including required kicks.
-    writeFileSync('/tmp/ts6-live-watchdog.tmp', String(Date.now()), {mode:0o600});
-    renameSync('/tmp/ts6-live-watchdog.tmp','/tmp/ts6-live-watchdog');
+    writeRuntimeFile('watchdog', String(Date.now()));
   })().catch(()=>{
     console.warn('[TS6Live] STOP_V16E reason=ingest_sweep_exception');
     if (publisherGrant) publisherGrant.cancelled=true;

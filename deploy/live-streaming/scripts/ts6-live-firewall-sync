@@ -17,7 +17,7 @@ while true; do
     fi
     if ! systemctl is-active --quiet ts6-live-ingest-guard.service; then
         clear_sets
-    elif stamp=$(dkr exec "$backend" head -c 32 /tmp/ts6-live-watchdog 2>/dev/null) && [[ "$stamp" =~ ^[0-9]{13}$ ]]; then
+    elif stamp=$(dkr exec "$backend" head -c 32 /run/ts6-live-firewall/watchdog 2>/dev/null) && [[ "$stamp" =~ ^[0-9]{13}$ ]]; then
         now=$(date +%s%3N)
         if ((now-stamp <= 8000 && stamp-now <= 1000)); then
             if raw=$(dkr exec "$backend" head -c 4097 /run/ts6-live-firewall/grant.json 2>/dev/null) && [[ ${#raw} -le 4096 && "$raw" != null && -n "$raw" ]]; then

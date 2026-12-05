@@ -32,7 +32,7 @@ media_target() {
 }
 fresh_stamp() {
   local minimum=${1:-0} stamp now
-  stamp=$(dkr exec "$backend" cat /tmp/ts6-live-watchdog 2>/dev/null) || return 1
+  stamp=$(dkr exec "$backend" cat /run/ts6-live-firewall/watchdog 2>/dev/null) || return 1
   now=$(date +%s%3N)
   [[ "$stamp" =~ ^[0-9]{13}$ ]] || return 1
   (( stamp >= minimum && now-stamp <= 15000 && stamp-now <= 2000 ))

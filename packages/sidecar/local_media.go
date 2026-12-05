@@ -1,66 +1,66 @@
 package main
 
 import (
-	"fmt"
+	"errors"
+	"io/fs"
 	"os"
 	"path/filepath"
 	"strings"
 	"unicode"
 )
 
+var errLocalMediaUnavailable = errors.New("local media unavailable")
+
 func resolveLocalMedia(source string) (string, error) {
-	rel := strings.TrimPrefix(source, "media://")
+	rel, ok := strings.CutPrefix(source, "media://")
 
-	if rel == "" || strings.Contains(rel, "\\") ||
+	if !ok || !fs.ValidPath(rel) || rel == "." ||
+		strings.ContainsAny(rel, "\\:") ||
 		strings.IndexFunc(rel, unicode.IsControl) >= 0 {
-		return "", fmt.Errorf("invalid local media source")
-	}
-
-	for _, part := range strings.Split(rel, "/") {
-		if part == "" || part == "." || part == ".." {
-			return "", fmt.Errorf("invalid media path")
-		}
+		return "", errLocalMediaUnavailable
 	}
 
 	switch strings.ToLower(filepath.Ext(rel)) {
 	case ".mkv", ".mp4", ".avi", ".mov", ".webm", ".m4v":
 	default:
-		return "", fmt.Errorf("unsupported media extension")
+		return "", errLocalMediaUnavailable
 	}
 
 	configured := os.Getenv("LOCAL_VIDEO_ROOT")
 	if configured == "" {
-		return "", fmt.Errorf("LOCAL_VIDEO_ROOT is not configured")
+		return "", errLocalMediaUnavailable
 	}
 
-	root, err := filepath.Abs(configured)
+	rootPath, err := filepath.Abs(configured)
 	if err != nil {
-		return "", err
+		return "", errLocalMediaUnavailable
 	}
 
-	root, err = filepath.EvalSymlinks(root)
+	rootPath, err = filepath.EvalSymlinks(rootPath)
 	if err != nil {
-		return "", err
+		return "", errLocalMediaUnavailable
 	}
 
-	file, err := filepath.EvalSymlinks(
-		filepath.Join(root, filepath.FromSlash(rel)),
-	)
+	if rootPath == filepath.VolumeName(rootPath)+string(os.PathSeparator) {
+		return "", errLocalMediaUnavailable
+	}
+
+	root, err := os.OpenRoot(rootPath)
 	if err != nil {
-		return "", err
+		return "", errLocalMediaUnavailable
 	}
+	defer root.Close()
 
-	relative, err := filepath.Rel(root, file)
-	if err != nil || relative == ".." ||
-		strings.HasPrefix(relative, ".."+string(os.PathSeparator)) ||
-		filepath.IsAbs(relative) {
-		return "", fmt.Errorf("media source outside permitted directory")
-	}
+	// Root-scoped access prevents validation from following
+	// paths outside the administrator-configured media root.
+	localPath := filepath.FromSlash(rel)
 
-	info, err := os.Stat(file)
+	info, err := root.Stat(localPath)
 	if err != nil || !info.Mode().IsRegular() {
-		return "", fmt.Errorf("media source is not a regular file")
+		return "", errLocalMediaUnavailable
 	}
 
-	return file, nil
+	// FFmpeg opens the path separately. The media mount must
+	// remain read-only and its underlying storage trusted.
+	return filepath.Join(rootPath, localPath), nil
 }
