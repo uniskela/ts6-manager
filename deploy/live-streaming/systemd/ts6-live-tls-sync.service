@@ -1,0 +1,9 @@
+[Unit]
+Description=TS6 Live Streaming TLS Certificate Synchronization
+After=docker.service
+
+[Service]
+Type=oneshot
+EnvironmentFile=/etc/ts6-live/infrastructure.env
+ExecStart=/usr/local/sbin/ts6-live-tls-sync
+TimeoutStartSec=600

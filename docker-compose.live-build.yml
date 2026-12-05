@@ -1,0 +1,18 @@
+services:
+  backend:
+    image: ts6-manager-review/backend:local
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+
+  frontend:
+    image: ts6-manager-review/frontend:local
+    build:
+      context: .
+      dockerfile: Dockerfile.frontend
+
+  sidecar:
+    image: ts6-manager-review/sidecar:local
+    build:
+      context: .
+      dockerfile: Dockerfile.sidecar

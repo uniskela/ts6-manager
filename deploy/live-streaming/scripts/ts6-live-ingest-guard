@@ -1,0 +1,132 @@
+#!/usr/bin/env bash
+# TS6_LIVE_RECOVERY -- independent fail-closed guard plus controlled recovery.
+set -u
+backend="${TS6_LIVE_BACKEND_CONTAINER:-ts6-backend}"
+media="${TS6_LIVE_INGEST_CONTAINER:-ts6-live-ingest}"
+network="${TS6_LIVE_DOCKER_NETWORK:-ts6-manager_ts6-network}"
+if [[ ! "$network" =~ ^[a-zA-Z0-9][a-zA-Z0-9_.-]*$ ]]; then
+  echo "Invalid TS6_LIVE_DOCKER_NETWORK" >&2
+  exit 1
+fi
+proxy=ts6-live-rtmps.service
+gate=/run/ts6-live-rtmps.env
+previous=''
+stable=''
+stable_since=0
+last_try=0
+log() { echo "[GUARD] $*"; }
+dkr() { /usr/bin/timeout 5s /usr/bin/docker "$@"; }
+backend_state() {
+  dkr inspect -f '{{.State.Running}} {{.State.Paused}} {{.Id}} {{.State.StartedAt}}' "$backend" 2>/dev/null
+}
+media_state() {
+  dkr inspect -f '{{.State.Running}} {{.State.Paused}} {{.Id}} {{.State.StartedAt}}' "$media" 2>/dev/null
+}
+media_target() {
+  local ip
+  [[ $(dkr inspect -f '{{len .HostConfig.PortBindings}}' "$media" 2>/dev/null) == 0 ]] || return 1
+  [[ $(dkr inspect -f '{{len .NetworkSettings.Networks}}' "$media" 2>/dev/null) == 1 ]] || return 1
+  ip=$(dkr inspect -f '{{with index .NetworkSettings.Networks "'"$network"'"}}{{.IPAddress}}{{end}}' "$media" 2>/dev/null) || return 1
+  [[ "$ip" =~ ^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$ ]] || return 1
+  printf '%s:1936' "$ip"
+}
+fresh_stamp() {
+  local minimum=${1:-0} stamp now
+  stamp=$(dkr exec "$backend" cat /run/ts6-live-firewall/watchdog 2>/dev/null) || return 1
+  now=$(date +%s%3N)
+  [[ "$stamp" =~ ^[0-9]{13}$ ]] || return 1
+  (( stamp >= minimum && now-stamp <= 15000 && stamp-now <= 2000 ))
+}
+close_proxy() {
+  rm -f "$gate"
+  /usr/bin/timeout 8s /usr/bin/systemctl stop "$proxy" >/dev/null 2>&1 || return 1
+  ! /usr/bin/systemctl is-active --quiet "$proxy" || return 1
+  [[ -z $(/usr/bin/ss -H -ltn 'sport = :1936') ]]
+}
+stop_media() {
+  log "$1; closing dedicated ingest"
+  rm -f "$gate"
+  if ! /usr/bin/timeout 15s /usr/bin/docker stop -t 2 "$media" >/dev/null 2>&1; then
+    /usr/bin/timeout 8s /usr/bin/docker kill "$media" >/dev/null 2>&1 || true
+  fi
+  close_proxy || log 'WARNING: proxy stop not confirmed'
+  if [[ $(dkr inspect -f '{{.State.Running}}' "$media" 2>/dev/null) != false ]]; then
+    log 'WARNING: MediaMTX stop not confirmed'
+  fi
+  previous=''
+  stable=''
+  last_try=$(date +%s)
+}
+open_proxy() {
+  local target=$1 tmp
+  tmp=$(mktemp /run/ts6-live-rtmps.XXXXXX) || return 1
+  printf 'TS6_INGEST_TARGET=%s\n' "$target" > "$tmp" || { rm -f "$tmp"; return 1; }
+  chmod 600 "$tmp" && mv -f "$tmp" "$gate" || { rm -f "$tmp"; return 1; }
+  /usr/bin/timeout 8s /usr/bin/systemctl start "$proxy" >/dev/null 2>&1 || return 1
+  /usr/bin/systemctl is-active --quiet "$proxy" || return 1
+  local i
+  for ((i=0;i<5;i++)); do
+    /usr/bin/systemctl is-active --quiet "$proxy" || return 1
+    if [[ -n $(/usr/bin/ss -H -ltn 'sport = :1936') ]]; then return 0; fi
+    sleep 1
+  done
+  return 1
+}
+recover() {
+  local b=$1 m target since deadline now
+  close_proxy || { log 'Recovery refused: port 1936 not closed'; return 1; }
+  [[ $(backend_state) == "$b" ]] || return 1
+  since=$(date +%s%3N)
+  /usr/bin/timeout 15s /usr/bin/docker start "$media" >/dev/null 2>&1 || return 1
+  m=$(media_state) || return 1
+  [[ "$m" == 'true false '* ]] || return 1
+  target=$(media_target) || return 1
+  deadline=$(( $(date +%s) + 35 ))
+  while (( $(date +%s) < deadline )); do
+    [[ $(backend_state) == "$b" && $(media_state) == "$m" ]] || return 1
+    if fresh_stamp "$since"; then
+      # Do not publish a stale target or enable ingress without a fresh sweep.
+      [[ $(backend_state) == "$b" && $(media_state) == "$m" && $(media_target) == "$target" ]] || return 1
+      open_proxy "$target" || return 1
+      [[ $(backend_state) == "$b" && $(media_state) == "$m" ]] && fresh_stamp "$since" || return 1
+      previous="$b|$m|$target"
+      log "Recovery successful: fresh publisher control sweep; RTMPS ready ($target)"
+      return 0
+    fi
+    sleep 1
+  done
+  return 1
+}
+# Always establish ownership from a closed ingress at service start.
+stop_media 'Guard initializing'
+last_try=0
+while true; do
+  b=$(backend_state) || b=unknown
+  m=$(media_state) || m=unknown
+  now=$(date +%s)
+  if [[ "$m" == 'false '* ]]; then
+    previous=''
+    if [[ "$b" == 'true false '* ]]; then
+      if [[ "$stable" != "$b" ]]; then stable="$b"; stable_since=$now; fi
+      if (( now-stable_since >= 10 && now-last_try >= 30 )); then
+        last_try=$now
+        log 'Backend stable; attempting private ingest recovery'
+        recover "$b" || stop_media 'Recovery failed; retry delayed'
+      fi
+    else
+      stable=''
+    fi
+  elif [[ "$m" == 'true false '* ]]; then
+    target=$(media_target) || target=unknown
+    if [[ "$b" != 'true false '* || "$previous" != "$b|$m|$target" ]]; then
+      stop_media 'Backend or ingest instance changed/unavailable'
+    elif ! fresh_stamp; then
+      stop_media 'Publisher control heartbeat missing or stale'
+    elif [[ ! -f "$gate" ]] || ! /usr/bin/systemctl is-active --quiet "$proxy"; then
+      stop_media 'RTMPS gate unavailable'
+    fi
+  else
+    stop_media 'MediaMTX state unavailable or paused'
+  fi
+  sleep 2
+done

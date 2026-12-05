@@ -143,6 +143,7 @@ export class SshQueryClient extends EventEmitter {
           this.bannerReceived = false;
 
           channel.on('data', (data: Buffer) => {
+            if (this.ssh !== ssh || this.shell !== channel || this.destroyed) return;
             this.onShellData(data);
             // Check if banner has been received after processing data
             if (!this.connected && this.bannerReceived) {
@@ -157,6 +158,7 @@ export class SshQueryClient extends EventEmitter {
           });
 
           channel.on('close', () => {
+            if (this.ssh !== ssh || this.shell !== channel) return;
             this.connected = false;
             this.bannerReceived = false;
             this.rejectAllPending('SSH channel closed');
@@ -173,6 +175,7 @@ export class SshQueryClient extends EventEmitter {
       });
 
       ssh.on('error', (err: Error) => {
+        if (this.ssh !== ssh) return;
         const isAuthError = err.message.includes('authentication') || err.message.includes('Auth');
         if (isAuthError) {
           this.markFatal(err);
@@ -187,6 +190,7 @@ export class SshQueryClient extends EventEmitter {
       });
 
       ssh.on('close', () => {
+        if (this.ssh !== ssh) return;
         const wasConnected = this.connected;
         this.connected = false;
         this.bannerReceived = false;
@@ -244,9 +248,14 @@ export class SshQueryClient extends EventEmitter {
 
     return new Promise<string>((resolve, reject) => {
       const timeout = setTimeout(() => {
+        // TS6_SSH_QUERY_SYNC_V18
         if (this.currentCommand === entry) {
-          this.currentCommand = null;
-          this.processQueue();
+          console.warn(
+            '[SshQueryClient] QUERY_V18 active command timeout; resetting desynchronized transport'
+          );
+
+          this.forceDisconnect('Active Query command timed out');
+          return;
         } else {
           const idx = this.commandQueue.indexOf(entry);
           if (idx !== -1) this.commandQueue.splice(idx, 1);
@@ -440,19 +449,27 @@ export class SshQueryClient extends EventEmitter {
     });
   }
 
-  private forceDisconnect(): void {
+  private forceDisconnect(reason = 'Query transport reset'): void {
+    const shell = this.shell;
+    const ssh = this.ssh;
+
+    this.shell = null;
+    this.ssh = null;
     this.connected = false;
     this.bannerReceived = false;
+    this.responseBuffer = '';
+
     this.stopKeepalive();
-    this.rejectAllPending('Keepalive timeout');
-    if (this.shell) {
-      try { this.shell.close(); } catch {}
-      this.shell = null;
+    this.rejectAllPending(reason);
+
+    if (shell) {
+      try { shell.close(); } catch {}
     }
-    if (this.ssh) {
-      try { this.ssh.end(); } catch {}
-      this.ssh = null;
+
+    if (ssh) {
+      try { ssh.end(); } catch {}
     }
+
     if (!this.destroyed) {
       this.emit('close');
       this.scheduleReconnect();
@@ -606,9 +623,14 @@ export class SshQueryClient extends EventEmitter {
     let consecutiveFailures = 0;
     this.keepaliveTimer = setInterval(() => {
       if (this.connected) {
+        const transport = this.shell;
+
         this.executeCommand('whoami', 5000)
-          .then(() => { consecutiveFailures = 0; })
+          .then(() => {
+            if (this.shell === transport) consecutiveFailures = 0;
+          })
           .catch((err) => {
+            if (this.shell !== transport) return;
             if (isSshFloodError(err)) {
               console.warn(
                 `[SshQueryClient] TeamSpeak flood protection rejected keepalive for ${this.options.host}:${this.options.port}; reconnect will wait for cooldown`,

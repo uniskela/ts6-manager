@@ -41,6 +41,7 @@ import { auditRoutes } from './routes/audit.routes.js';
 import { activityJournalRoutes } from './routes/activity-journal.routes.js';
 import { listenerRemoteRoutes, listenerRemoteAdminRoutes, listenerRemoteIpGuard, listenerRemoteListenerKey, recordRefusal } from './routes/listener-remote.routes.js';
 import { ListenerRemoteError } from './voice/listener-remote.js';
+import { ts6LivePairingRoutes } from './routes/live-streaming-pairing.routes.js';
 import { clientRateKey } from './utils/client-address.js';
 import { BoundedRateLimitStore } from './utils/rate-windows.js';
 
@@ -97,6 +98,7 @@ export function createApp(): Express {
     res.status(400).json({ error: 'Invalid listener request.', code: 'invalid_request' });
   };
   app.use('/api/listener-remote', remoteParseError);
+  app.use('/api/live-streaming', ts6LivePairingRoutes);
   app.use(express.json({ limit: '10mb' }));
 
   // Health check (includes version so deploys can verify backend image matches UI)
