@@ -119,6 +119,9 @@ func resolveMusicSource(source string) (string, error) {
 
 // resolveSource validates local paths and translates portable shared-file references.
 func resolveSource(source string) (string, error) {
+	if strings.HasPrefix(source, "media://") {
+		return resolveLocalMedia(source)
+	}
 	if strings.HasPrefix(source, "music://") {
 		return resolveMusicSource(source)
 	}
@@ -384,7 +387,7 @@ func (s *Sidecar) playoutOffsetLocked(kind string, current, other *TrackTiming, 
 	case at.Sub(s.streamBaseWall) < s.maxTrackDelay:
 		target = s.maxTrackDelay
 	}
-	offset := target + s.syncBuffer
+	offset := target + s.syncBuffer + s.fileBuffer
 	if kind == "video" {
 		offset += s.videoBias
 	}
@@ -460,7 +463,7 @@ func (s *Sidecar) sendTime(kind string, clock, arrived, now time.Time) time.Time
 		return arrived
 	}
 	sendAt := clock.Add(s.playoutOffsetLocked(kind, current, other, now))
-	if latest := arrived.Add(s.maxTrackDelay); sendAt.After(latest) {
+	if latest := arrived.Add(s.maxTrackDelay + s.fileBuffer); sendAt.After(latest) {
 		sendAt = latest
 	}
 	return sendAt
@@ -473,6 +476,9 @@ const pacingPoll = 10 * time.Millisecond
 // waitToSend blocks until q is due.
 func (s *Sidecar) waitToSend(kind string, q queuedPacket) {
 	for {
+		if q.generation != atomic.LoadUint64(&s.ffmpegGen) {
+			return
+		}
 		d := time.Until(s.sendTime(kind, q.clock, q.arrived, time.Now()))
 		if d <= 0 {
 			return
@@ -534,10 +540,12 @@ type TrackTiming struct {
 
 // queuedPacket is an RTP packet from FFmpeg with its arrival time and its
 // place on the shared clock, as recordFrame measured them.
+// TS6_PLAYBACK_LIFECYCLE_V11
 type queuedPacket struct {
-	pkt     *rtp.Packet
-	arrived time.Time
-	clock   time.Time
+	generation uint64
+	pkt        *rtp.Packet
+	arrived    time.Time
+	clock      time.Time
 }
 
 // maxContinuousRTPStep is the largest RTP timestamp step treated as normal
@@ -679,7 +687,9 @@ type Sidecar struct {
 	videoTiming    TrackTiming
 	audioTiming    TrackTiming
 	syncBuffer     time.Duration
-	videoBias      time.Duration
+	// TS6_PLAYBACK_BUFFER_V1
+	fileBuffer time.Duration
+	videoBias  time.Duration
 	// The most one track is held back to meet the other, and the longest the
 	// first track waits for the other to start.
 	maxTrackDelay time.Duration
@@ -784,7 +794,7 @@ func (s *Sidecar) readVideoRTP() {
 		}
 
 		s.continueRTP("video", cloned, s.currentCodec(), arrived)
-		q := queuedPacket{pkt: cloned, arrived: arrived, clock: s.recordFrame("video", cloned.Timestamp, arrived)}
+		q := queuedPacket{generation: atomic.LoadUint64(&s.ffmpegGen), pkt: cloned, arrived: arrived, clock: s.recordFrame("video", cloned.Timestamp, arrived)}
 		select {
 		case s.videoQueue <- q:
 		default:
@@ -829,7 +839,7 @@ func (s *Sidecar) readAudioRTP() {
 		}
 
 		s.continueRTP("audio", cloned, "", arrived)
-		q := queuedPacket{pkt: cloned, arrived: arrived, clock: s.recordFrame("audio", cloned.Timestamp, arrived)}
+		q := queuedPacket{generation: atomic.LoadUint64(&s.ffmpegGen), pkt: cloned, arrived: arrived, clock: s.recordFrame("audio", cloned.Timestamp, arrived)}
 		select {
 		case s.audioQueue <- q:
 		default:
@@ -846,6 +856,9 @@ func (s *Sidecar) readAudioRTP() {
 func (s *Sidecar) processVideoRTP() {
 	for q := range s.videoQueue {
 		s.waitToSend("video", q)
+		if q.generation != atomic.LoadUint64(&s.ffmpegGen) {
+			continue
+		}
 		s.forwardVideoRTP(q.pkt)
 	}
 }
@@ -962,6 +975,9 @@ func (p *Peer) nextVideoRTP(pkt *rtp.Packet, follow bool) *rtp.Packet {
 func (s *Sidecar) processAudioRTP() {
 	for q := range s.audioQueue {
 		s.waitToSend("audio", q)
+		if q.generation != atomic.LoadUint64(&s.ffmpegGen) {
+			continue
+		}
 		pkt := q.pkt
 		s.peersLock.RLock()
 		for _, peer := range s.peers {
@@ -1488,6 +1504,22 @@ func (s *Sidecar) streamHealth() *StreamHealth {
 		return nil
 	}
 	snap := h.snapshot(atomic.LoadUint64(&s.rtpVideoDrops), atomic.LoadUint64(&s.rtpAudioDrops))
+	s.timingMu.Lock()
+	extraBuffer := s.fileBuffer.Seconds()
+	s.timingMu.Unlock()
+
+	if extraBuffer > 0 && snap.PositionSecs != nil {
+		h.mu.Lock()
+		startAt := h.startAt
+		h.mu.Unlock()
+
+		position := math.Max(
+			startAt,
+			*snap.PositionSecs-extraBuffer,
+		)
+		snap.PositionSecs = &position
+	}
+
 	return &snap
 }
 
@@ -1614,6 +1646,24 @@ func (s *Sidecar) buildFFmpegArgs(req SourceRequest, spec EncoderSpec, lowPower 
 	mode := ""
 	// The audio is read from input 0 unless it comes as a second input.
 	audioMap := "0:a:0?"
+
+	// TS6_LIVE_DIRECT_RTMP_V3
+	// Only the explicitly approved internal test source is eligible.
+	liveHostAllowed := false
+	for _, host := range req.AllowedHosts {
+		if strings.EqualFold(strings.TrimSpace(host), "ts6-live-ingest") {
+			liveHostAllowed = true
+			break
+		}
+	}
+
+	copyLiveVideo := os.Getenv("TS6_LIVE_PASSTHROUGH") == "1" &&
+		liveHostAllowed &&
+		source == "http://ts6-live-ingest:8888/test/index.m3u8" &&
+		req.AudioSource == "" &&
+		spec.ID == "h264" &&
+		resolveSourceMode(req.Mode, source) == modeLive
+
 	if source != "" {
 		mode = resolveSourceMode(req.Mode, source)
 		// Input options apply to the next -i only, so each input gets its own:
@@ -1628,12 +1678,38 @@ func (s *Sidecar) buildFFmpegArgs(req SourceRequest, spec EncoderSpec, lowPower 
 		}
 		extraIn := remoteFFmpegInputArgs()
 		for _, input := range inputs {
+			if copyLiveVideo && input == source {
+				log.Printf("[TS6Live] Direct RTMP input enabled")
+				args = append(args,
+					"-protocol_whitelist", "rtmp,tcp",
+					"-rtmp_live", "live",
+					"-rtmp_buffer", "100",
+					"-rw_timeout", "10000000",
+					"-fflags", "+genpts+discardcorrupt",
+					"-i", "rtmp://ts6-live-ingest:1935/test",
+				)
+				continue
+			}
+
 			if isRemoteSource(input) {
 				if s.egress != nil {
 					args = append(args, egressInputArgs(s.egress.URL())...)
 				}
 				args = append(args, "-reconnect", "1", "-reconnect_streamed", "1", "-reconnect_delay_max", "5")
+
 				args = append(args, extraIn...)
+				// CUSTOM_IPTV_NATIVE_RECONNECT
+				inputPath := strings.ToLower(strings.SplitN(input, "?", 2)[0])
+				isIPTV := strings.HasSuffix(inputPath, ".ts")
+				if mode == modeLive && isIPTV && !strings.HasSuffix(inputPath, ".m3u8") {
+					args = append(args,
+						"-seekable", "0",
+						"-icy", "0",
+						"-reconnect_at_eof", "1",
+						"-rw_timeout", "15000000",
+					)
+					log.Printf("[FFmpeg] Native IPTV reconnect enabled")
+				}
 			} else if req.Loop && mode == modeFile {
 				args = append(args, "-stream_loop", "-1")
 			}
@@ -1676,7 +1752,10 @@ func (s *Sidecar) buildFFmpegArgs(req SourceRequest, spec EncoderSpec, lowPower 
 	}
 	audioDelayMs := envIntOrDefault("AUDIO_DELAY_MS", 0)
 
-	if source != "" {
+	if copyLiveVideo {
+		args = append(args, "-map", "0:v:0")
+		log.Printf("[TS6Live] H264 passthrough enabled")
+	} else if source != "" {
 		vf := fmt.Sprintf(
 			"fps=%d,scale=%d:%d:force_original_aspect_ratio=decrease,pad=%d:%d:(ow-iw)/2:(oh-ih)/2,%s",
 			fps, w, h, w, h, uploadFilter(spec),
@@ -1692,7 +1771,11 @@ func (s *Sidecar) buildFFmpegArgs(req SourceRequest, spec EncoderSpec, lowPower 
 	} else if spec.Hardware {
 		args = append(args, "-vf", uploadFilter(spec))
 	}
-	args = append(args, encoderArgs(spec, vBitrate, lowPower, req.CpuUsed)...)
+	if copyLiveVideo {
+		args = append(args, "-c:v", "copy")
+	} else {
+		args = append(args, encoderArgs(spec, vBitrate, lowPower, req.CpuUsed)...)
+	}
 	args = append(args,
 		"-payload_type", "96",
 		"-ssrc", "11111111",
@@ -1728,7 +1811,7 @@ func (s *Sidecar) buildFFmpegArgs(req SourceRequest, spec EncoderSpec, lowPower 
 		// segment or PCR boundaries. async resample stretches or pads to keep
 		// a continuous 48 kHz timeline so Opus RTP does not stall playout.
 		// async is samples per second of correction, not a boolean.
-		if mode == modeLive {
+		if mode == modeLive || mode == modeFile {
 			audioFilters = append(audioFilters, "aresample=async=1000:first_pts=0")
 		}
 		if req.Volume >= 0 && req.Volume <= 100 && req.Volume != 100 {
@@ -1758,6 +1841,13 @@ func (s *Sidecar) buildFFmpegArgs(req SourceRequest, spec EncoderSpec, lowPower 
 // launchFFmpegLocked starts ffmpeg and returns a channel closed on exit.
 func (s *Sidecar) launchFFmpegLocked(args []string, gen uint64, health *healthTracker, av1Stream int) (<-chan struct{}, *tailBuffer, error) {
 	tail := &tailBuffer{decodeDeadline: time.Now().Add(av1DecodeWatchWindow)}
+
+	s.timingMu.Lock()
+	playbackDrainDelay := time.Duration(0)
+	if s.fileBuffer > 0 {
+		playbackDrainDelay = s.fileBuffer + s.maxTrackDelay
+	}
+	s.timingMu.Unlock()
 	cmd := exec.Command(getFfmpegPath(), args...)
 	if s.egress != nil {
 		cmd.Env = egressCommandEnv()
@@ -1779,6 +1869,47 @@ func (s *Sidecar) launchFFmpegLocked(args []string, gen uint64, health *healthTr
 		tail.processError = err
 		tail.processExitedAt = time.Now()
 		log.Printf("[FFmpeg] Exited: %v", err)
+
+		if err == nil && playbackDrainDelay > 0 &&
+			atomic.LoadUint64(&s.ffmpegGen) == gen {
+
+			log.Printf(
+				"[Playback] FILE_BUFFER_V11 EOF grace=%v",
+				playbackDrainDelay,
+			)
+
+			go func() {
+				timer := time.NewTimer(playbackDrainDelay)
+				defer timer.Stop()
+
+				poll := time.NewTicker(20 * time.Millisecond)
+				defer poll.Stop()
+
+				for {
+					select {
+					case <-poll.C:
+						if atomic.LoadUint64(&s.ffmpegGen) != gen {
+							return
+						}
+
+					case <-timer.C:
+						s.statusMu.Lock()
+						if s.encoder.gen == gen &&
+							atomic.LoadUint64(&s.ffmpegGen) == gen {
+							s.encoder.State = "exited"
+							log.Printf(
+								"[Playback] FILE_BUFFER_V11 EOF grace completed",
+							)
+						}
+						s.statusMu.Unlock()
+						return
+					}
+				}
+			}()
+
+			close(done)
+			return
+		}
 		s.statusMu.Lock()
 		if s.encoder.gen == gen && atomic.LoadUint64(&s.ffmpegGen) == gen {
 			// Keep the session active while the fallback watcher owns a
@@ -1834,6 +1965,32 @@ func (s *Sidecar) startFFmpegLocked(req SourceRequest) (EncoderSession, error) {
 	if err := s.startEgressLocked(req); err != nil {
 		return EncoderSession{}, err
 	}
+
+	s.timingMu.Lock()
+	s.fileBuffer = 0
+
+	if req.Source != "" &&
+		!isRemoteSource(req.Source) &&
+		resolveSourceMode(req.Mode, req.Source) == modeFile {
+
+		bufferMs := envIntOrDefault("FILE_PLAYOUT_BUFFER_MS", 0)
+
+		if bufferMs < 0 {
+			bufferMs = 0
+		}
+		if bufferMs > 5000 {
+			bufferMs = 5000
+		}
+
+		s.fileBuffer = time.Duration(bufferMs) * time.Millisecond
+
+		log.Printf(
+			"[Playback] FILE_BUFFER_V1 buffer=%v",
+			s.fileBuffer,
+		)
+	}
+
+	s.timingMu.Unlock()
 
 	s.source = req.Source
 	s.streamCodec.Store(requested.Codec)
@@ -2127,6 +2284,7 @@ func (s *Sidecar) StopFFmpegLocked() {
 		s.egress.Close()
 		s.egress = nil
 	}
+	s.drainRTPQueues()
 	s.statusMu.Lock()
 	if s.encoder.State == "running" {
 		s.encoder.State = "stopped"

@@ -19,7 +19,18 @@ export declare interface EventBridge {
   emit(event: 'sshError', configId: number, sid: number, err: Error): boolean;
 }
 
+// TS6_DEDICATED_QUERY_V19
+type LiveQueryState = {
+  client?: SshQueryClient;
+  opening?: Promise<void>;
+  initializing?: Promise<void>;
+  ready: boolean;
+  generation: number;
+};
+
 export class EventBridge extends EventEmitter {
+  private liveQueries = new Map<string, LiveQueryState>();
+  private liveShuttingDown = false;
   private connections: Map<string, SshQueryClient> = new Map();
   /** Reserve a pair before the async database lookup can start another SSH login. */
   private connecting = new Map<string, Promise<boolean>>();
@@ -313,6 +324,7 @@ export class EventBridge extends EventEmitter {
    * reconnect any that were previously active so updated credentials take effect.
    */
   async reconnectConfig(configId: number): Promise<void> {
+    await this.closeLiveQueries(configId);
     const prefix = `${configId}:`;
     const sidsToReconnect: number[] = [];
     const cmdListenersToRestore: Array<{ sid: number; channelId: number }> = [];
@@ -385,6 +397,176 @@ export class EventBridge extends EventEmitter {
    * Execute a raw ServerQuery command on an existing (or on-demand) SSH connection.
    * Reuses the same connection used for event listening — no extra server slots.
    */
+  private async openLiveQuery(
+    configId: number,
+    sid: number,
+    state: LiveQueryState
+  ): Promise<void> {
+    const key = this.makeKey(configId, sid);
+
+    const cfg = await this.prisma.tsServerConfig.findUnique({
+      where: { id: configId }
+    });
+
+    if (this.liveShuttingDown ||
+        this.liveQueries.get(key) !== state) {
+      throw new Error('Live Query cancelled');
+    }
+
+    if (!cfg?.sshUsername || !cfg.sshPassword || !cfg.sshPort) {
+      throw new Error('Live Query credentials unavailable');
+    }
+
+    // Do not establish a second independent trust-on-first-use path.
+    if (!cfg.sshHostKeyFingerprint) {
+      throw new Error('Live Query requires a pinned SSH host key');
+    }
+
+    const client = new SshQueryClient(this.buildSshOptions({
+      id: cfg.id,
+      host: cfg.host,
+      sshPort: cfg.sshPort,
+      sshUsername: cfg.sshUsername,
+      sshPassword: cfg.sshPassword,
+      sshHostKeyFingerprint: cfg.sshHostKeyFingerprint
+    }));
+
+    state.client = client;
+
+    client.on('close', () => {
+      state.ready = false;
+      state.generation++;
+      console.warn('[TS6Live] QUERY_V19 disconnected');
+    });
+
+    client.on('error', () => {
+      console.warn('[TS6Live] QUERY_V19 transport_error');
+    });
+
+    client.on('ready', () => {
+      state.ready = false;
+      const generation = ++state.generation;
+
+      const current = () =>
+        !this.liveShuttingDown &&
+        this.liveQueries.get(key) === state &&
+        state.generation === generation &&
+        client.isConnected;
+
+      state.initializing = (async () => {
+        if (!current()) return;
+
+        // A new SSH shell must select the virtual server again.
+        await client.executeCommand(`use sid=${sid}`, 5000);
+
+        if (!current()) return;
+
+        state.ready = true;
+
+        console.log(
+          '[TS6Live] QUERY_V19 ready config='+configId+
+          ' sid='+sid
+        );
+      })().catch(error => {
+        if (!current()) return;
+
+        state.ready = false;
+        console.warn('[TS6Live] QUERY_V19 initialization_failed');
+
+        if (!isSshFloodError(error)) client.requestReconnect();
+      });
+    });
+
+    await client.connect();
+    await state.initializing;
+  }
+
+  // TS6_OWNER_EVENTS_V222
+  isLiveOwnerEventReady(configId: number, sid: number): boolean {
+    const key = this.makeKey(configId, sid);
+    return this.registered.has(key) &&
+      this.connections.get(key)?.isConnected === true;
+  }
+
+  async executeLiveQuery(
+    configId: number,
+    sid: number,
+    command: string
+  ): Promise<string> {
+    // This transport is not a general-purpose command endpoint.
+    if (!/^(?:clientlist -uid(?: -groups)?|clientinfo clid=[1-9][0-9]*)$/.test(command)) {
+      throw new Error('Live Query command denied');
+    }
+
+    if (this.liveShuttingDown) {
+      throw new Error('Live Query shutting down');
+    }
+
+    const key = this.makeKey(configId, sid);
+    let state = this.liveQueries.get(key);
+
+    if (!state) {
+      const fresh: LiveQueryState = {
+        ready: false,
+        generation: 0
+      };
+
+      this.liveQueries.set(key, fresh);
+
+      fresh.opening = this.openLiveQuery(configId, sid, fresh)
+        .catch(error => {
+          if (!fresh.client && this.liveQueries.get(key) === fresh) {
+            this.liveQueries.delete(key);
+          }
+          throw error;
+        })
+        .finally(() => {
+          fresh.opening = undefined;
+        });
+
+      state = fresh;
+    }
+
+    if (state.opening) await state.opening;
+
+    const client = state.client;
+
+    if (!client || !state.ready || !client.isConnected ||
+        this.liveQueries.get(key) !== state) {
+      throw new Error('Live Query unavailable');
+    }
+
+    const generation = state.generation;
+
+    const result = await client.executeCommand(command, 5000);
+
+    if (this.liveShuttingDown ||
+        this.liveQueries.get(key) !== state ||
+        generation !== state.generation ||
+        !state.ready || !client.isConnected) {
+      throw new Error('Live Query generation changed');
+    }
+
+    return result;
+  }
+
+  private async closeLiveQueries(configId?: number): Promise<void> {
+    const closing: Promise<void>[] = [];
+
+    for (const [key, state] of this.liveQueries) {
+      if (configId !== undefined &&
+          !key.startsWith(`${configId}:`)) continue;
+
+      this.liveQueries.delete(key);
+      state.ready = false;
+      state.generation++;
+
+      if (state.client) closing.push(state.client.destroy());
+    }
+
+    await Promise.all(closing);
+  }
+
   async executeCommand(configId: number, sid: number, command: string): Promise<string> {
     const key = this.makeKey(configId, sid);
     let client = this.connections.get(key);
@@ -701,6 +883,9 @@ export class EventBridge extends EventEmitter {
   }
 
   async destroy(): Promise<void> {
+    this.liveShuttingDown = true;
+    await this.closeLiveQueries();
+
     const closing: Promise<void>[] = [];
 
     for (const client of this.connections.values()) {

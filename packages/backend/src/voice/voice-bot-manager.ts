@@ -1,4 +1,5 @@
 import { EventEmitter } from 'events';
+import { advanceLocalTv, clearLocalTv } from './watch/local-media.js';
 import { readBotAvatar, type BotAvatarMode } from '../utils/bot-avatar-storage.js';
 import { createHash } from 'node:crypto';
 import type { PrismaClient } from '../../generated/prisma/index.js';
@@ -158,9 +159,18 @@ export class VoiceBotManager extends EventEmitter {
         ?? (() => loadYoutubeDirectStream(this.prisma)),
       loadRadioLocalHosts: config.loadRadioLocalHosts
         ?? (() => radioLocalHosts(this.prisma)),
-      videoSourceFinished: async (reason, detail) => videoQueue?.onSourceFinished(reason, detail) ?? false,
+      videoSourceFinished: async (reason, detail) => {
+        const queue = videoQueue?.snapshot();
+        if (queue?.current || queue?.upNext.length) {
+          clearLocalTv(bot);
+          return await videoQueue?.onSourceFinished(reason, detail) ?? false;
+        }
+        if (await advanceLocalTv(bot, reason)) return true;
+        return false;
+      },
     });
 
+    bot.on('videoStreamStopped', () => clearLocalTv(bot));
     videoQueue = new VideoQueueController(
       {
         bot,
@@ -583,6 +593,19 @@ export class VoiceBotManager extends EventEmitter {
     }
     const outcome = await started;
     return { replaced: outcome.alreadyRunning ? [] : replaced, alreadyRunning: outcome.alreadyRunning };
+  }
+
+  // TS6_LIVE_INTERNAL_V6: share the existing manager-wide check-and-claim lock.
+  async claimLiveInternalVideo(bot: VoiceBot, quality: Parameters<VoiceBot['claimLiveInternalVideo']>[0], allowed: () => boolean) {
+    const release = this.videoClaimLock;
+    let unlock!: () => void;
+    this.videoClaimLock = new Promise<void>(resolve => { unlock = resolve; });
+    await release;
+    try {
+      if (!allowed() || this.bots.get(bot.currentConfig.id) !== bot || bot.mediaSession) throw new Error('Bot unavailable');
+      this.assertVideoCanStart(bot, []);
+      return bot.claimLiveInternalVideo(quality);
+    } finally { unlock(); }
   }
 
   getBot(id: number): VoiceBot | undefined {
