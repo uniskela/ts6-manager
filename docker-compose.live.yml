@@ -1,0 +1,51 @@
+services:
+  backend:
+    environment:
+      TS6_LIVE_ENABLED: ${TS6_LIVE_ENABLED:-0}
+      TS6_LIVE_PUBLIC_URL: ${TS6_LIVE_PUBLIC_URL:?Configure public HTTPS origin}
+      TS6_LIVE_SERVER_CONFIG_ID: ${TS6_LIVE_SERVER_CONFIG_ID:-1}
+      TS6_LIVE_VIRTUAL_SERVER_ID: ${TS6_LIVE_VIRTUAL_SERVER_ID:-1}
+      TS6_LIVE_ALLOWED_GROUP_IDS: ${TS6_LIVE_ALLOWED_GROUP_IDS:-}
+      TS6_LIVE_ALLOWED_BOT_IDS: ${TS6_LIVE_ALLOWED_BOT_IDS:-}
+      TS6_LIVE_INGEST_API_PASS: ${TS6_LIVE_INGEST_API_PASS:?Configure ingest API secret}
+      TS6_LIVE_INGEST_CALLBACK_SECRET: ${TS6_LIVE_INGEST_CALLBACK_SECRET:?Configure callback secret}
+
+    volumes:
+      - type: bind
+        source: ${TS6_LIVE_PROXY_SECRET_FILE:?Configure proxy secret file}
+        target: /run/ts6-live-proxy-secret
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: tmpfs
+        target: /run/ts6-live-firewall
+
+  sidecar:
+    environment:
+      TS6_LIVE_PASSTHROUGH: ${TS6_LIVE_PASSTHROUGH:-0}
+
+  ts6-live-ingest:
+    image: bluenviron/mediamtx@sha256:2e254bcac81ba26e1d539ceaa7137b13f24c2373955910b0cf8e510321616ecf
+    container_name: ts6-live-ingest
+    restart: "no"
+    volumes:
+      - type: bind
+        source: ${TS6_LIVE_MEDIAMTX_CONFIG:?Configure MediaMTX configuration}
+        target: /mediamtx.yml
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TS6_LIVE_TLS_DIR:?Configure TLS directory}/server.crt
+        target: /secure/server.crt
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TS6_LIVE_TLS_DIR:?Configure TLS directory}/server.key
+        target: /secure/server.key
+        read_only: true
+        bind:
+          create_host_path: false
+    networks:
+      - ts6-network
