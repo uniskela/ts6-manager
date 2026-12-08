@@ -1,4 +1,4 @@
-# Private qualification preview. The separate private repository stages the image.
+# Private qualification preview. The public builder uploads only an authenticated ciphertext.
 # GitHub signs the tarball digest and handoff record, not reproducible source provenance.
 name: Publish private-beta discord-bridge
 
@@ -14,7 +14,7 @@ on:
         required: true
         type: string
       staging_run:
-        description: Owner-approved successful private build run ID
+        description: Owner-approved successful first-attempt build run ID
         required: true
         type: string
       staging_artifact:
@@ -33,11 +33,8 @@ env:
   APPROVED_COMMIT: de2209cffe725385f137834c75845f0b2a77b1fd
   APPROVED_TREE: b8cdc301febf0a2f5792a2726936ed1d839af96f
   SOURCE_PR: '504'
-  STAGING_REPO: ${{ vars.D1_STAGING_REPO }}
-  STAGING_REPO_ID: ${{ vars.D1_STAGING_REPO_ID }}
-  STAGING_WORKFLOW_REF: ${{ vars.D1_STAGING_WORKFLOW_SHA }}
   STAGING_WORKFLOW_ID: ${{ vars.D1_STAGING_WORKFLOW_ID }}
-  STAGING_ACTOR_ID: ${{ vars.D1_STAGING_ACTOR_ID }}
+  APPROVED_STAGING_CIPHERTEXT_SHA256: ${{ vars.D1_APPROVED_STAGING_CIPHERTEXT_SHA256 }}
   APPROVED_STAGING_RUN: ${{ vars.D1_APPROVED_STAGING_RUN }}
   APPROVED_STAGING_ARTIFACT: ${{ vars.D1_APPROVED_STAGING_ARTIFACT }}
   APPROVED_PUBLIC_WORKFLOW_SHA: ${{ vars.D1_PUBLIC_WORKFLOW_SHA }}
@@ -51,7 +48,7 @@ jobs:
   attest:
     name: Attest verified private image digest
     if: github.repository == 'uniskela/ts6-manager' && github.ref == 'refs/heads/main'
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 30
     environment: discord-bridge-private-attest
     permissions:
@@ -59,6 +56,7 @@ jobs:
       pull-requests: read
       checks: read
       statuses: read
+      actions: read
       id-token: write
       attestations: write
     outputs:
@@ -87,13 +85,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/ci/verify_private_beta_source.py source
 
-      - name: Verify and retrieve exact private staging artifact
+      - name: Install the verified age release
+        run: bash scripts/ci/install-d1-age.sh
+
+      - name: Verify and retrieve the exact ciphertext artifact
         env:
-          GH_TOKEN: ${{ secrets.D1_STAGING_ACTIONS_READ }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/ci/verify_confidential_private_beta_handoff.py staging-metadata
 
       - name: Bind the validated tarball to this dispatch
         id: receipt
+        env:
+          D1_HANDOFF_AGE_IDENTITY: ${{ secrets.D1_HANDOFF_AGE_IDENTITY }}
         run: python3 scripts/ci/verify_confidential_private_beta_handoff.py staged-bytes
 
       - name: Attest the verified subject digest only
@@ -123,7 +126,7 @@ jobs:
     needs: attest
     env:
       APPROVED_SUBJECT_DIGEST: ${{ needs.attest.outputs.subject_digest }}
-    runs-on: ubuntu-latest
+    runs-on: ubuntu-24.04
     timeout-minutes: 45
     environment: discord-bridge-private-beta
     permissions:
@@ -160,13 +163,18 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/ci/verify_private_beta_source.py source
 
-      - name: Verify and retrieve exact private staging artifact
+      - name: Install the verified age release
+        run: bash scripts/ci/install-d1-age.sh
+
+      - name: Verify and retrieve the exact ciphertext artifact
         env:
-          GH_TOKEN: ${{ secrets.D1_STAGING_ACTIONS_READ }}
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: python3 scripts/ci/verify_confidential_private_beta_handoff.py staging-metadata
 
       - name: Recompute the expected attestation from private bytes
         id: publish_receipt
+        env:
+          D1_HANDOFF_AGE_IDENTITY: ${{ secrets.D1_HANDOFF_AGE_IDENTITY }}
         run: python3 scripts/ci/verify_confidential_private_beta_handoff.py staged-bytes
 
       - name: Require the second tarball read to match the owner-approved digest
@@ -196,6 +204,7 @@ jobs:
           set -euo pipefail
           python3 scripts/ci/verify_private_beta_source.py source
           python3 scripts/ci/verify_private_beta_source.py approval
+          python3 scripts/ci/verify_confidential_private_beta_handoff.py freshness
           python3 scripts/ci/verify_private_beta_ghcr.py require-private \
             --owner uniskela --name ts6-manager/discord-bridge --tag "private-beta-$APPROVED_COMMIT"
 

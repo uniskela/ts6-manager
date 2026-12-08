@@ -1,0 +1,72 @@
+name: Stage encrypted D1 qualification image
+on:
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: d1-private-qualification-stage
+  cancel-in-progress: false
+
+env:
+  APPROVED_COMMIT: de2209cffe725385f137834c75845f0b2a77b1fd
+  APPROVED_TREE: b8cdc301febf0a2f5792a2726936ed1d839af96f
+  COMMIT: de2209cffe725385f137834c75845f0b2a77b1fd
+  CONFIRM: publish-private-beta-de2209cffe725385f137834c75845f0b2a77b1fd
+  APPROVED_PUBLIC_WORKFLOW_SHA: ${{ vars.D1_PUBLIC_WORKFLOW_SHA }}
+  APPROVED_STAGE_WORKFLOW_ID: ${{ vars.D1_STAGING_WORKFLOW_ID }}
+
+jobs:
+  build:
+    name: Build and encrypt D1 qualification image
+    if: github.repository_id == '1347099998' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+      actions: read
+    steps:
+      - name: Require the approved manual workflow revision
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          RUNNER_DEBUG_ENABLED: ${{ runner.debug }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_DEBUG_ENABLED" != 1
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$GITHUB_WORKFLOW_SHA" = "$APPROVED_PUBLIC_WORKFLOW_SHA"
+          test "$GITHUB_REPOSITORY" = uniskela/ts6-manager
+          test "$GITHUB_WORKFLOW_REF" = "uniskela/ts6-manager/.github/workflows/stage-discord-bridge-private-beta.yml@refs/heads/main"
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_ACTOR_ID" = 104075208
+          test "$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID" --jq \
+            '.workflow_id | tostring' 2>/dev/null)" = "$APPROVED_STAGE_WORKFLOW_ID"
+
+      - name: Checkout the exact approved workflow tools
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+
+      - name: Verify the application source and exact-head CI inventory
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: python3 scripts/ci/verify_private_beta_source.py source
+
+      - name: Install the verified age release
+        run: bash scripts/ci/install-d1-age.sh
+
+      - name: Prepare frozen inputs, build offline and encrypt
+        run: bash scripts/ci/stage-d1-encrypted-handoff.sh
+
+      - name: Upload only the encrypted envelope
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: discord-bridge-private-beta
+          path: ${{ runner.temp }}/d1-public-artifact/handoff.age
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1
