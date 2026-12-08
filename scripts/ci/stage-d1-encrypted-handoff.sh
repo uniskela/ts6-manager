@@ -15,7 +15,34 @@ trap 'printf "D1 offline build did not complete.\n" >&3' ERR
 # Keep a bounded diagnostics file and a single dedicated rootless worker.
 ulimit -f 4194304
 test "$(df -Pk "$RUNNER_TEMP" | awk 'NR==2 {print $4}')" -ge 10485760
-for program in sudo dockerd-rootless.sh rootlesskit newuidmap newgidmap; do
+# These packages run only on the disposable hosted builder, before source execution.
+# The runner's installed engine must match its pinned rootless extras.
+test "$(docker version --format '{{.Server.Version}}')" = 28.0.4
+mkdir "$private/runtime"
+docker_deb='docker-ce-rootless-extras_28.0.4-1~ubuntu.24.04~noble_amd64.deb'
+ubuntu_archive=https://archive.ubuntu.com/ubuntu/pool/main/s/shadow
+curl --fail --silent --proto '=https' --max-time 60 --max-filesize 6200000 \
+  -o "$private/runtime/extras.deb" "https://download.docker.com/linux/ubuntu/dists/noble/pool/stable/amd64/$docker_deb"
+curl --fail --silent --proto '=https' --max-time 30 --max-filesize 30000 \
+  -o "$private/runtime/libsubid.deb" "$ubuntu_archive/libsubid4_4.13+dfsg1-4ubuntu3.2_amd64.deb"
+curl --fail --silent --proto '=https' --max-time 30 --max-filesize 30000 \
+  -o "$private/runtime/uidmap.deb" "$ubuntu_archive/uidmap_4.13+dfsg1-4ubuntu3.2_amd64.deb"
+(cd "$private/runtime" && sha256sum --strict -c <<'SUM'
+2abb177d60561ac77b50a42b60500ab194b70f40f4b225d837c1fdccaaab7a28  extras.deb
+ba97fd28c53560a8d2a2261e8f75a7ab4112535b12f9fe1d50970c30051da0da  libsubid.deb
+a80cb7f72dd18c73cbb0b07b7fbe855504f26bfafae072a9b3d125c89d499b9e  uidmap.deb
+SUM
+)
+for package in docker-ce-rootless-extras libsubid4 uidmap; do
+  # A newer runner provision is a baseline change requiring reconciliation.
+  installed=$(dpkg-query -W -f='${Version}' "$package" 2>/dev/null || :)
+  case "$package:$installed" in
+    docker-ce-rootless-extras:5:28.0.4-1~ubuntu.24.04~noble|libsubid4:1:4.13+dfsg1-4ubuntu3.2|uidmap:1:4.13+dfsg1-4ubuntu3.2|*:) ;;
+    *) exit 1 ;;
+  esac
+done
+sudo -n dpkg --install "$private/runtime/"{libsubid,uidmap,extras}.deb
+for program in dockerd-rootless.sh rootlesskit newuidmap newgidmap; do
   command -v "$program" >/dev/null
 done
 
@@ -64,7 +91,10 @@ docker run --rm --platform linux/amd64 --user "$(id -u):$(id -g)" --cap-drop ALL
 docker image save --platform linux/amd64 -o "$private/base.tar" "$node_image"
 sha256sum "$private/pnpm.tgz" "$private/fetch/pnpm-lock.yaml" "$tools/d1-offline.Dockerfile" |
   awk '{print $1}' > "$private/input-hashes"
-printf '%s\n' "$node_image" "$base_id" >> "$private/input-hashes"
+{
+  printf '%s\n' "$node_image" "$base_id"
+  (cd "$private/runtime" && sha256sum extras.deb libsubid.deb uidmap.deb)
+} >> "$private/input-hashes"
 find "$inputs/store" -type f -printf '%P\0' | LC_ALL=C sort -z |
   (cd "$inputs/store" && xargs -0 -r sha256sum) >> "$private/input-hashes"
 inputs_digest="sha256:$(sha256sum "$private/input-hashes" | cut -d' ' -f1)"

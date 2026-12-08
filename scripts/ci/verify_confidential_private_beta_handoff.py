@@ -638,14 +638,21 @@ def check_freshness(env):
     directory = scratch(env)
     expected = read_json(directory / "predicate.json")
     public = public_identity(env)
-    _, current_key = d1_age.key_pin(env, datetime.now(timezone.utc))
-    require(expected["recipient"] == current_key, "key pin changed")
+    require_local_window(env)
     identity = staging_identity(env)
     opener = build_opener(NoRedirect())
     token = env.get("GH_TOKEN")
     current = check_staging(lambda endpoint: api_json(opener, endpoint, token), identity, datetime.now(timezone.utc), public)
     require(current == expected["staging"], "approved staging identity changed")
     require_artifact_live(current)
+
+
+def require_local_window(env):
+    predicate = read_json(scratch(env) / "predicate.json")
+    require(predicate["publication"] == public_identity(env), "stored publication identity changed")
+    _, current_key = d1_age.key_pin(env, datetime.now(timezone.utc))
+    require(predicate["recipient"] == current_key, "key pin changed")
+    require_artifact_live(predicate["staging"])
 
 
 def attestation_matches(payload, predicate):
@@ -698,13 +705,13 @@ def verify_attestation(env, runner=subprocess.run):
 
 
 def main(argv=None):
-    commands = {"staging-metadata": staging_metadata, "staged-bytes": staged_bytes, "attestation": verify_attestation, "freshness": check_freshness}
+    commands = {"staging-metadata": staging_metadata, "staged-bytes": staged_bytes, "attestation": verify_attestation, "freshness": check_freshness, "window": require_local_window}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=commands)
     command = parser.parse_args(argv).command
     os.umask(0o077)
     try:
-        if command in {"staged-bytes", "freshness"}:
+        if command in {"staged-bytes", "freshness", "window"}:
             d1_age.reviewed_pins(os.environ)
         commands[command](os.environ)
     except (VerificationError, d1_age.TransportError) as error:

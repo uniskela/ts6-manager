@@ -387,6 +387,43 @@ class HandoffTests(unittest.TestCase):
         self.assertFalse(receipt.exists())
         self.assertFalse((self.scratch / "handoff.tar").exists())
 
+    def test_plain_envelope_rejects_extra_duplicate_link_oversized_and_malformed_members(self):
+        image = handoff.SUBJECT
+        files = {image: 8, "receipt.json": 8}
+
+        def envelope(members):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as output:
+                for name, kind, payload in members:
+                    entry = tarfile.TarInfo(name)
+                    entry.type = kind
+                    entry.size = len(payload)
+                    if kind == tarfile.SYMTYPE:
+                        entry.linkname = image
+                    output.addfile(entry, io.BytesIO(payload))
+            return stream.getvalue()
+
+        regular = tarfile.REGTYPE
+        normal = [(image, regular, b"audio"), ("receipt.json", regular, b"{}")]
+        good = envelope(normal)
+        bad = (
+            envelope([*normal, ("extra", regular, b"extra")]),
+            envelope([normal[0], normal[0], normal[1]]),
+            envelope([normal[0], ("receipt.json", tarfile.SYMTYPE, b"")]),
+            envelope([(image, regular, b"012345678"), normal[1]]),
+            good[:514],
+            good[:517] + b"X" + good[518:],
+            good + b"extra",
+            bytes(512) + good,
+        )
+        source = self.scratch / "inner.tar"
+        for number, value in enumerate(bad):
+            source.write_bytes(value)
+            with self.subTest(case=number), self.assertRaises((d1_age.TransportError, tarfile.TarError)):
+                d1_age.unpack(self.scratch, source, files, handoff.copy_hash)
+            self.assertFalse((self.scratch / image).exists())
+            self.assertFalse((self.scratch / "receipt.json").exists())
+
     def test_rejects_substituted_publication_and_prior_dispatch(self):
         for change in ({"id": 13}, {"run_attempt": 2}, {"head_sha": "f" * 40},
                        {"created_at": "2026-11-28T23:58:59Z"}):

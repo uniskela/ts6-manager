@@ -210,9 +210,14 @@ jobs:
 
       - name: Push commit-specific tag only
         id: push
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -euo pipefail
           umask 077
+          python3 scripts/ci/verify_private_beta_source.py approval
+          python3 scripts/ci/verify_confidential_private_beta_handoff.py window
+          unset GH_TOKEN
           if ! docker push "$IMAGE_NAME:private-beta-$APPROVED_COMMIT" > "$RUNNER_TEMP/verified-image/push.log" 2>&1; then
             echo "D1 push failed; inspect package state before any further attempt." >&2
             exit 1
