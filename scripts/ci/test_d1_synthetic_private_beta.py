@@ -211,3 +211,15 @@ class SyntheticHarnessTests(unittest.TestCase):
         self.assertEqual(len(manifest["inputs"]), 7)
         for name, digest in manifest["fixtures"].items():
             self.assertEqual(hashlib.sha256((FIXTURE / name).read_bytes()).hexdigest(), digest)
+
+    def test_fixture_resolves_patched_native_installer(self):
+        lock = yaml.safe_load((FIXTURE / "pnpm-lock.yaml").read_text())
+        snapshots = lock["snapshots"]
+        self.assertEqual(
+            snapshots["@discordjs/opus@0.10.0"]["dependencies"]["@discordjs/node-pre-gyp"],
+            "@mapbox/node-pre-gyp@2.0.3",
+        )
+        self.assertEqual(snapshots["@mapbox/node-pre-gyp@2.0.3"]["dependencies"]["tar"], "8.1.5")
+        for section in (lock["packages"], snapshots):
+            self.assertEqual({key for key in section if key.startswith("tar@")}, {"tar@8.1.5"})
+            self.assertFalse(any(key.startswith(("glob@", "@discordjs/node-pre-gyp@")) for key in section))
