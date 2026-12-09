@@ -1,0 +1,13 @@
+{
+  "name": "d1-hosted-synthetic-fixture",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@9.15.9",
+  "dependencies": {
+    "@discordjs/opus": "0.10.0",
+    "@snazzah/davey": "0.1.12",
+    "tsx": "4.23.15",
+    "typescript": "5.9.3"
+  }
+}
