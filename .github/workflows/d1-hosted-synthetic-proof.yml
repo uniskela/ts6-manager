@@ -1,0 +1,57 @@
+name: D1 hosted synthetic isolation proof
+
+on:
+  workflow_dispatch:
+
+permissions: {}
+concurrency:
+  group: d1-hosted-synthetic-proof
+  cancel-in-progress: false
+
+jobs:
+  synthetic-proof:
+    if: github.repository_id == '1347099998' && github.ref == 'refs/heads/main' && github.ref_protected
+    runs-on: ubuntu-24.04
+    timeout-minutes: 45
+    permissions:
+      contents: read
+    steps:
+      - name: Verify manual dispatch and approved protected revision
+        env:
+          APPROVED_SHA: ${{ vars.D1_HOSTED_SYNTHETIC_WORKFLOW_SHA }}
+          RUNNER_DEBUG_ENABLED: ${{ runner.debug }}
+        run: |
+          set -euo pipefail
+          test "$RUNNER_DEBUG_ENABLED" != 1
+          test "$GITHUB_EVENT_NAME" = workflow_dispatch
+          test "$GITHUB_ACTOR_ID" = 104075208
+          test "$GITHUB_RUN_ATTEMPT" = 1
+          test "$GITHUB_WORKFLOW_REF" = "uniskela/ts6-manager/.github/workflows/d1-hosted-synthetic-proof.yml@refs/heads/main"
+          test "$GITHUB_WORKFLOW_SHA" = "$GITHUB_SHA"
+          test "$APPROVED_SHA" = "$GITHUB_SHA"
+
+      - name: Checkout pinned synthetic harness
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.workflow_sha }}
+          persist-credentials: false
+          sparse-checkout-cone-mode: false
+          sparse-checkout: |
+            /.github/workflows/d1-hosted-synthetic-proof.yml
+            /scripts/ci/d1-hosted-synthetic-proof.sh
+            /scripts/ci/fixtures/d1-hosted-synthetic/
+
+      - name: Run the bounded synthetic proof
+        env:
+          APPROVED_SHA: ${{ vars.D1_HOSTED_SYNTHETIC_WORKFLOW_SHA }}
+          RUNNER_DEBUG_ENABLED: ${{ runner.debug }}
+        run: timeout --kill-after=10s 40m bash scripts/ci/d1-hosted-synthetic-proof.sh
+
+      - name: Upload the single synthetic ciphertext
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: d1-synthetic-proof
+          path: ${{ runner.temp }}/d1-synthetic-proof-output/handoff.age
+          if-no-files-found: error
+          compression-level: 0
+          retention-days: 1

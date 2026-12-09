@@ -1,0 +1,83 @@
+{
+  "schema": 1,
+  "synthetic_image": "d1-synthetic-proof:fixture",
+  "inputs": [
+    {
+      "commit": "14340624cf08ea4e62ed40c131aa8bae993534fa",
+      "path": "scripts/ci/d1-enter-worker.sh",
+      "blob": "ddb5ca9ebe1bba86468157addaed932932c10604",
+      "sha256": "d9741f87b2fc9f58f7f5f08467454f709e2b8f0f0a9464a15edcdabe597ad196"
+    },
+    {
+      "commit": "14340624cf08ea4e62ed40c131aa8bae993534fa",
+      "path": "scripts/ci/d1-rootless-worker.sh",
+      "blob": "0cbb3f89ac146dfaa86930921cc18f88b0532803",
+      "sha256": "da29d04c752f7590e5bda4d9e067ab92166747c65d953b726431f5d84273678d"
+    },
+    {
+      "commit": "14340624cf08ea4e62ed40c131aa8bae993534fa",
+      "path": "scripts/ci/d1-offline.Dockerfile",
+      "blob": "c58165f2b88baa908ce9dcfd72b7b6ce57ca19d6",
+      "sha256": "e11bc94d3f8e45ee081c00cbbbf6fd3c4fc83be2e21d58d050f131ad2dca3136"
+    },
+    {
+      "commit": "14340624cf08ea4e62ed40c131aa8bae993534fa",
+      "path": "scripts/ci/d1_age.py",
+      "blob": "36afd5a598667949b7bbdb95b6a6127199d2b1b0",
+      "sha256": "73a6c932d8912b53a52c7680039c8547c4c9e802f459032668f451ea948935dc"
+    },
+    {
+      "commit": "14340624cf08ea4e62ed40c131aa8bae993534fa",
+      "path": "scripts/ci/install-d1-age.sh",
+      "blob": "147d3ffbd4e852c22ba4da0a6486fc330d6d663e",
+      "sha256": "f0804a32b548c462be67eebddf9f68080faedcc9fe80f21abafab86244aa9b8d"
+    },
+    {
+      "commit": "de2209cffe725385f137834c75845f0b2a77b1fd",
+      "path": "packages/discord-bridge/scripts/container-runtime-test.sh",
+      "blob": "c9762671117ccc9b204af0430fc3e328cdf929ed",
+      "sha256": "3cc89ef2ee06ed43d5354ae14fd5d7bdb6e26dc656074725f6584aa7f80cd161"
+    },
+    {
+      "commit": "de2209cffe725385f137834c75845f0b2a77b1fd",
+      "path": "packages/discord-bridge/scripts/private-beta-container-test.sh",
+      "blob": "0d51219b0f44f306d9d9529677af68b8f1b1a040",
+      "sha256": "9fb72a94c7c1aeb5d14023ec8308af4e54602beb5a2bf1a9f85515316e72348b"
+    }
+  ],
+  "fixtures": {
+    "package.json": "8a5d74ccae6c0b45e228b3aa1c8a88b2463ec35a40e7502c1c07813a71d48128",
+    "pnpm-lock.yaml": "1303367be9bc787f9806633af800d3a354e5a1f3446042671f0ae5d841bcce8c",
+    "fixture.mjs": "a28ea4575912cf558f8a4ddca8d0b1b007fceff5e9e2db4d77a23a585a29802c"
+  },
+  "runtime": {
+    "image_os": "ubuntu24",
+    "platform": "linux/amd64",
+    "docker_version": "28.0.4",
+    "node_image": "node@sha256:6449e19d8184d84062525b6a7524def03146c2cb04a7f08b076680d0e8e4240a",
+    "deb": {
+      "extras": [
+        "https://download.docker.com/linux/ubuntu/dists/noble/pool/stable/amd64/docker-ce-rootless-extras_28.0.4-1~ubuntu.24.04~noble_amd64.deb",
+        "2abb177d60561ac77b50a42b60500ab194b70f40f4b225d837c1fdccaaab7a28"
+      ],
+      "libsubid": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/s/shadow/libsubid4_4.13+dfsg1-4ubuntu3.2_amd64.deb",
+        "ba97fd28c53560a8d2a2261e8f75a7ab4112535b12f9fe1d50970c30051da0da"
+      ],
+      "uidmap": [
+        "https://archive.ubuntu.com/ubuntu/pool/main/s/shadow/uidmap_4.13+dfsg1-4ubuntu3.2_amd64.deb",
+        "a80cb7f72dd18c73cbb0b07b7fbe855504f26bfafae072a9b3d125c89d499b9e"
+      ]
+    }
+  },
+  "limits": {
+    "admission_disk_bytes": 10737418240,
+    "minimum_disk_bytes": 1073741824,
+    "minimum_memory_bytes": 1073741824,
+    "minimum_inodes": 1024,
+    "log_bytes": 4194304,
+    "worker_archive_bytes": 1073741824,
+    "artifact_bytes": 131072,
+    "timeout_seconds": 2400
+  }
+}
