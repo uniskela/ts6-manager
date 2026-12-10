@@ -304,7 +304,7 @@ Open `http://localhost:3000` (override with `HOST_PORT`). Only port 80 is publis
 
 ### Building from Source
 
-**Full local stack with TeamSpeak 6 (6.0.0-beta14)** - preferred happy path:
+**Full local stack with TeamSpeak 6 (6.0.0-beta15)** - preferred happy path:
 
 ```bash
 git clone https://github.com/uniskela/ts6-manager.git
@@ -472,15 +472,18 @@ When a music bot is connected to a configured command channel, users there can c
 
 ## TeamSpeak compatibility
 
-Pinned TeamSpeak Server: **6.0.0-beta14** (official image
-`teamspeaksystems/teamspeak6-server:6.0.0-beta14`). The compatibility workflow
+Pinned TeamSpeak Server: **6.0.0-beta15** (official image
+`teamspeaksystems/teamspeak6-server:6.0.0-beta15`). The compatibility workflow
 starts that image. Older versions are not intentionally excluded; the manual
 key method below remains available.
 
-On Linux and macOS, 6.0.0-beta14 treats file names as UTF-8. The official image
+On Linux and macOS, 6.0.0-beta14 and later treat file names as UTF-8. The official image
 sets `LANG=C.UTF-8`; do not override it. Channel files stored by an older server
 under a non-UTF-8 locale are not listed until they are renamed on that server.
-See [TeamSpeak compatibility](docs/public/teamspeak-compatibility.md#file-names-on-600-beta14).
+6.0.0-beta15 updates the TeamSpeak server database to schema 67. Back up that
+database before upgrading the server; an older server cannot open it. TS6 Manager
+keeps its own database. Replacing or appending a file requires delete permission.
+See [TeamSpeak compatibility](docs/public/teamspeak-compatibility.md#changes-in-600-beta15).
 
 Configure these on the **TeamSpeak server/container**, not the TS6 Manager container:
 

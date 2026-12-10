@@ -1,9 +1,9 @@
 # TeamSpeak compatibility
 
-The compatibility baseline pin is TeamSpeak Server **6.0.0-beta14**, official image:
+The compatibility baseline pin is TeamSpeak Server **6.0.0-beta15**, official image:
 
 ~~~text
-teamspeaksystems/teamspeak6-server:6.0.0-beta14
+teamspeaksystems/teamspeak6-server:6.0.0-beta15
 ~~~
 
 The compatibility workflow below starts that image. Older versions are not intentionally blocked, and manually provisioned WebQuery keys remain supported.
@@ -48,7 +48,7 @@ The environment-variable bootstrap and manual Query method are alternatives, not
 
 ## Prometheus metrics
 
-Since beta13, the server provides optional external Prometheus monitoring. The manager allow-list was captured from a beta13 exposition. The beta14 release notes do not mention a metrics schema change, so that fixture stays as captured.
+Since beta13, the server provides optional external Prometheus monitoring. The manager allow-list was captured from a beta13 exposition. The beta15 release notes are silent on the metrics exposition, so that fixture stays as captured.
 
 - Metrics are disabled by default.
 - The default metrics port is `9187`.
@@ -66,17 +66,31 @@ WebQuery `logview` does not report which zone produced a line. TS6 Manager there
 
 ## File names on 6.0.0-beta14
 
-TeamSpeak 6.0.0-beta14 treats file and folder names as UTF-8 on Linux and macOS. The official Docker image sets `LANG=C.UTF-8`. Compose files in this repository do not set `LANG` on the TeamSpeak service, so that image default applies. Do not set `LANG` to a locale that is not UTF-8.
+TeamSpeak 6.0.0-beta14 and later treat file and folder names as UTF-8 on Linux and macOS. The official Docker image sets `LANG=C.UTF-8`. Compose files in this repository do not set `LANG` on the TeamSpeak service, so that image default applies. Do not set `LANG` to a locale that is not UTF-8. 6.0.0-beta15 keeps that behaviour and also rejects more file names, directory names, and S3 object keys. See [Changes in 6.0.0-beta15](#changes-in-600-beta15).
 
 TS6 Manager sends file names over ServerQuery as UTF-8. Icon files and bot avatars use ASCII names. Channel files or folders that an older server stored while its process locale was not UTF-8 are no longer listed or transferred until they are renamed on the TeamSpeak server. The file browser cannot rename a file the server no longer returns.
 
-## Unchanged in 6.0.0-beta14
+## Changes in 6.0.0-beta15
 
-Packet-thread sizing, S3 channel-delete log text, and the bundled default license text stay inside the TeamSpeak server. Beta14 release notes do not add or remove ServerQuery or WebQuery commands, and they do not change permissions. This manager still loads the permission list live with `permissionlist`. Compose files keep `TSSERVER_LICENSE_ACCEPTED=accept`.
+TeamSpeak Server 6.0.0-beta15 updates its own database schema to version 67. A server older than beta15 cannot start on that database. Back up the TeamSpeak server database before upgrading the server image. TS6 Manager keeps its own database, `ts6webui.db`, on the current manager schema.
+
+Replacing or appending to an existing channel file requires delete permission. A client can still resume its own unfinished upload. Channel file upload and download stay in the TeamSpeak client. This manager uploads icons and bot avatars with `overwrite=1`. Icon uploads use the SSH Query account, normally `serveradmin`. A music bot uploads its own avatar, so its server group needs file-delete permission to replace an avatar that is already stored. The first upload of a new file still needs upload permission. The refusal text in Bot settings still names file upload; see [Bot avatars](music-bots.md#bot-avatars).
+
+The manager sends file names as UTF-8 and shows the server's error when a name is rejected. Icon and bot-avatar names stay ASCII.
+
+Web Query refuses an expired API key. `lifetime=0` and `TSSERVER_QUERY_ADMIN_API_KEY` stay the non-expiring choices. HTTPS Web Query checks the certificate and private key when the server starts. The compose files in this repository use HTTP Web Query.
+
+`TSSERVER_LICENSE_ACCEPTED` accepts only `accept`. The compose files already set that.
+
+Packet-processing threads are shared by every virtual server. The command pool grows with the number of running virtual servers. `TSSERVER_COMMAND_THREADS` and the matching voice, ack, ping, and init variables are per-server concurrency caps (default `0`, which shares the pool). Command values may be as high as 255. Pool sizes are `TSSERVER_COMMAND_POOL_THREADS` and the matching voice, ack, ping, and init variables. Compose files in this repository leave those variables unset. A value in `tsserver.yaml` overrides the same option's environment variable, and the command line overrides the file.
+
+Address options accept a comma-separated list. These compose files still set `TSSERVER_METRICS_IP` to a single address.
+
+The beta15 notes leave the ServerQuery and WebQuery command set and the permission names unchanged. `serveredit`, `servercreate`, and Query commands that affect another virtual server are checked more strictly. This manager still loads the permission list live with `permissionlist`.
 
 ## Compatibility CI
 
-The separate TeamSpeak compatibility workflow starts an isolated official 6.0.0-beta14 server with:
+The separate TeamSpeak compatibility workflow starts an isolated official 6.0.0-beta15 server with:
 
 - an ephemeral admin key;
 - guest Query disabled;

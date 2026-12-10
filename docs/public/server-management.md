@@ -80,7 +80,7 @@ For installation, safe-area behavior, updates, and offline limits, see [Install 
 
 Authenticated SSH Query is used for features that require file-transfer or event access.
 
-On TeamSpeak 6.0.0-beta14, channel file names are UTF-8. Files an older server stored under a non-UTF-8 locale stay hidden in this browser until they are renamed on that server. See [file names](teamspeak-compatibility.md#file-names-on-600-beta14).
+On TeamSpeak 6.0.0-beta14 and later, channel file names are UTF-8. Files an older server stored under a non-UTF-8 locale stay hidden in this browser until they are renamed on that server. 6.0.0-beta15 also requires delete permission to replace or append a file, and it checks file and directory names more strictly. See [file names](teamspeak-compatibility.md#file-names-on-600-beta14) and [6.0.0-beta15](teamspeak-compatibility.md#changes-in-600-beta15).
 
 The UI includes:
 
