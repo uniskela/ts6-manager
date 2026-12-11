@@ -12,6 +12,7 @@ import { authRoutes } from '../auth.routes.js';
 import { userRoutes } from '../users.routes.js';
 import { authMiddleware } from '../../middleware/auth.js';
 import { errorHandler } from '../../middleware/error-handler.js';
+import { SQLITE_TRANSACTION_OPTIONS } from '../../utils/sqlite-datasource.js';
 import { listen } from './listen-loopback.js';
 
 export type SqliteAuthPool = 'default' | number;
@@ -41,6 +42,9 @@ export async function openSqliteAuthApp(pool: SqliteAuthPool): Promise<{
   });
   const prisma = new PrismaClient({
     datasourceUrl: poolDatasourceUrl(databaseUrl, pool),
+    // Same interactive-transaction wait as production; the historical
+    // `default` comparison keeps Prisma's own defaults.
+    ...(pool === 'default' ? {} : { transactionOptions: { ...SQLITE_TRANSACTION_OPTIONS } }),
     log: [{ emit: 'event', level: 'info' }],
   });
   const engine: string[] = [];

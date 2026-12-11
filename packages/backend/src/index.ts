@@ -25,7 +25,7 @@ import { bootstrapLocalDevConnection } from './bootstrap/local-dev-connection.js
 import { ActivityJournalService } from './activity-journal/activity-journal-service.js';
 import { startMediaEgress } from './voice/egress/media-egress.js';
 import { runInOrderWithin } from './utils/ordered-shutdown.js';
-import { sqliteDatasourceUrl } from './utils/sqlite-datasource.js';
+import { sqlitePrismaClientOptions } from './utils/sqlite-datasource.js';
 
 async function main() {
   // C1: JWT secret startup guard
@@ -69,7 +69,9 @@ async function main() {
   // only adds contention. A bounded pool keeps administrative writes (disable
   // account, reset password) from timing out under ordinary authentication
   // traffic. The operator can still override the size in DATABASE_URL.
-  const prisma = new PrismaClient({ datasourceUrl: sqliteDatasourceUrl(config.databaseUrl) });
+  // Interactive transactions also wait longer than Prisma's 2 s default for a
+  // pooled connection, so bcrypt load cannot turn queueing into HTTP 500s.
+  const prisma = new PrismaClient(sqlitePrismaClientOptions(config.databaseUrl));
   const app = createApp();
   const server = createServer(app);
 

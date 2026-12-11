@@ -89,7 +89,7 @@ Open a bot's settings menu in Bot Hub or **Bot settings** in its console, choose
 
 New bots created in the web UI use the bundled TS6 Manager app icon by default. Existing bots start with **None**. The chosen image appears on Bot Hub cards and in the console header, even when TeamSpeak refuses the upload. Bot Flows query clients do not use avatars.
 
-The bot uploads and confirms its selected image whenever it connects or the avatar changes. Its TeamSpeak server group must allow file uploads. If TeamSpeak refuses an upload, the bot stays connected and settings show:
+The bot uploads and confirms its selected image whenever it connects or the avatar changes. Its TeamSpeak server group must allow file uploads. On 6.0.0-beta15 and later, replacing an avatar that is already on the server also requires file-delete permission. A client can still resume its own unfinished upload. If TeamSpeak refuses an upload, the bot stays connected and settings show:
 
 > TeamSpeak refused the avatar upload. Allow file uploads for the bot's server group, or choose None.
 
