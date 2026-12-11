@@ -87,7 +87,7 @@ export function HostedBannerPicker({ value, onSelect }: { value: string; onSelec
         <div className="space-y-1">
           <p className="text-xs font-medium">Public URL of this manager</p>
           <p className="text-[10px] text-muted-foreground">
-            Where TeamSpeak clients reach this manager, so they can load uploaded images. This is not an image link.
+            Where TeamSpeak clients reach this manager, so they can load uploaded images. TeamSpeak client 6.0.0-beta5.2 loads those images only over HTTPS. This is not an image link.
             {data.publicUrlSource === 'setting' && ' Save it empty to clear the saved address.'}
           </p>
           <div className="flex gap-2">
