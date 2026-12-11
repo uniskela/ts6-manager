@@ -33,7 +33,7 @@ Companion spec: [superpowers/specs/2026-10-23-discord-voice-bridge-design.md](su
 
 | Side | Contract |
 |---|---|
-| TeamSpeak server | Baseline **6.0.0-beta14** (`teamspeaksystems/teamspeak6-server:6.0.0-beta14`). TS3 servers are in-scope for the same TS3 UDP client if one is available during D1. |
+| TeamSpeak server | Baseline **6.0.0-beta15** (`teamspeaksystems/teamspeak6-server:6.0.0-beta15`). TS3 servers are in-scope for the same TS3 UDP client if one is available during D1. |
 | TeamSpeak voice | Existing TS3 UDP client (EAX). Incoming S2C voice is `VId u16 + speaker CId u16 + codec u8 + Opus` per ReSpeak `ts3protocol`. Live TS6 layout is **unverified** until D1. |
 | TeamSpeak video/WebRTC | Out of path. Do not use the media sidecar. |
 | Discord | Official bot API. Voice is pinned below. Discord required DAVE for voice from 1 March 2026. |
