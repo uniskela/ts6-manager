@@ -2,8 +2,11 @@ import assert from 'node:assert/strict';
 import { describe, it } from 'node:test';
 import {
   DEFAULT_SQLITE_CONNECTION_LIMIT,
+  SQLITE_TRANSACTION_MAX_WAIT_MS,
+  SQLITE_TRANSACTION_OPTIONS,
   isSqliteUrl,
   sqliteDatasourceUrl,
+  sqlitePrismaClientOptions,
 } from './sqlite-datasource.js';
 
 describe('SQLite datasource URL', () => {
@@ -50,5 +53,31 @@ describe('SQLite datasource URL', () => {
     assert.equal(isSqliteUrl('file:./data/x.db'), true);
     assert.equal(isSqliteUrl(':memory:'), true);
     assert.equal(isSqliteUrl('postgresql://host/db'), false);
+  });
+});
+
+describe('SQLite Prisma client options', () => {
+  it('bounds the pool and raises the interactive-transaction wait above the Prisma default', () => {
+    const options = sqlitePrismaClientOptions('file:./data/ts6webui.db');
+    assert.equal(options.datasourceUrl, 'file:./data/ts6webui.db?connection_limit=2');
+    assert.deepEqual(options.transactionOptions, { maxWait: SQLITE_TRANSACTION_MAX_WAIT_MS });
+    // Prisma's own default is 2000 ms, which bcrypt load on the event loop can exceed.
+    assert.ok(SQLITE_TRANSACTION_MAX_WAIT_MS > 2_000);
+  });
+
+  it('keeps an operator-configured connection limit', () => {
+    const explicit = 'file:./data/ts6webui.db?connection_limit=5';
+    assert.equal(sqlitePrismaClientOptions(explicit).datasourceUrl, explicit);
+  });
+
+  it('does not set a transaction run-time timeout', () => {
+    assert.equal('timeout' in sqlitePrismaClientOptions('file:./x.db').transactionOptions, false);
+  });
+
+  it('returns a fresh options object each time', () => {
+    const a = sqlitePrismaClientOptions('file:./x.db');
+    a.transactionOptions.maxWait = 1;
+    assert.equal(SQLITE_TRANSACTION_OPTIONS.maxWait, SQLITE_TRANSACTION_MAX_WAIT_MS);
+    assert.equal(sqlitePrismaClientOptions('file:./x.db').transactionOptions.maxWait, SQLITE_TRANSACTION_MAX_WAIT_MS);
   });
 });
