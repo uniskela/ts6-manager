@@ -15,12 +15,15 @@ import sys
 import tarfile
 import zipfile
 import zlib
+from time import monotonic
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 from urllib.error import HTTPError, URLError
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
+
+import d1_age
 
 from verify_private_beta_attestation import CERT_IDENTITY, PREDICATE_TYPE, SOURCE_REF, require_gh_version
 
@@ -104,24 +107,23 @@ def read_json(path):
 
 
 def staging_identity(env):
-    repo = env.get("STAGING_REPO")
-    workflow_sha = env.get("STAGING_WORKFLOW_REF")
-    require(matches(repo, r"uniskela/[A-Za-z0-9][A-Za-z0-9_.-]{0,99}") and repo.lower() != REPO,
-            "invalid private staging repository")
-    require(matches(workflow_sha, SHA), "invalid reviewed private workflow SHA")
+    workflow_sha = env.get("APPROVED_PUBLIC_WORKFLOW_SHA")
+    ciphertext = env.get("APPROVED_STAGING_CIPHERTEXT_SHA256")
+    require(matches(workflow_sha, SHA) and matches(ciphertext, HEX), "invalid reviewed builder or ciphertext pin")
     run = decimal(env, "STAGING_RUN")
     artifact = decimal(env, "STAGING_ARTIFACT")
     require(run == decimal(env, "APPROVED_STAGING_RUN")
             and artifact == decimal(env, "APPROVED_STAGING_ARTIFACT"),
             "dispatch does not match the approved staging run and artifact")
     return {
-        "repository": repo,
-        "repository_id": decimal(env, "STAGING_REPO_ID"),
+        "repository": REPO,
+        "repository_id": 1347099998,
+        "ciphertext_digest": f"sha256:{ciphertext}",
         "workflow_path": STAGING_WORKFLOW,
         "workflow_id": decimal(env, "STAGING_WORKFLOW_ID"),
         "workflow_ref": SOURCE_REF,
         "workflow_sha": workflow_sha,
-        "actor_id": decimal(env, "STAGING_ACTOR_ID"),
+        "actor_id": 104075208,
         "run_id": run,
         "attempt": 1,
         "artifact_id": artifact,
@@ -139,6 +141,8 @@ def public_identity(env):
             and env.get("GITHUB_EVENT_NAME") == "workflow_dispatch"
             and env.get("GITHUB_RUN_ATTEMPT") == "1",
             "unexpected public workflow identity or run attempt")
+    require(env.get("GITHUB_ACTOR_ID") == env.get("APPROVED_PUBLISH_ACTOR_ID") == "104075208",
+            "unexpected publisher actor")
     return {
         "repository": REPO,
         "workflow_path": PUBLIC_WORKFLOW,
@@ -172,7 +176,7 @@ def api_json(opener, endpoint, token):
     return json_bytes(raw)
 
 
-def check_staging(api, identity, now):
+def check_staging(api, identity, now, publication=None):
     repo = identity["repository"]
     repo_id = identity["repository_id"]
     run_id = identity["run_id"]
@@ -181,7 +185,7 @@ def check_staging(api, identity, now):
     prefix = f"repos/{repo}"
     repository = api(prefix)
     require(repository["full_name"] == repo and repository["id"] == repo_id
-            and repository["private"] is True and repository["visibility"] == "private"
+            and repository["private"] is False and repository["visibility"] == "public"
             and repository["default_branch"] == "main",
             "staging repository identity, privacy or default branch mismatch")
     workflow = api(f"{prefix}/actions/workflows/{workflow_id}")
@@ -190,7 +194,7 @@ def check_staging(api, identity, now):
     run = api(f"{prefix}/actions/runs/{run_id}")
     for key in ("repository", "head_repository"):
         require(run[key]["id"] == repo_id and run[key]["full_name"] == repo
-                and run[key]["private"] is True, "staging run belongs to another repository")
+                and run[key]["private"] is False, "staging run belongs to another repository")
     paths = {STAGING_WORKFLOW, f"{STAGING_WORKFLOW}@main", f"{STAGING_WORKFLOW}@{SOURCE_REF}"}
     require(run["id"] == run_id and run["workflow_id"] == workflow_id and run["path"] in paths
             and run["head_branch"] == "main" and run["head_sha"] == identity["workflow_sha"]
@@ -198,31 +202,58 @@ def check_staging(api, identity, now):
             and run["conclusion"] == "success" and type(run["run_attempt"]) is int and run["run_attempt"] == 1
             and run["actor"]["id"] == run["triggering_actor"]["id"] == identity["actor_id"],
             "staging run workflow, actor, or successful first attempt mismatch")
+    jobs = api(f"{prefix}/actions/runs/{run_id}/attempts/1/jobs?per_page=100")
+    require(jobs["total_count"] == 1 and len(jobs["jobs"]) == 1
+            and jobs["jobs"][0]["name"] == "Build and encrypt D1 qualification image"
+            and jobs["jobs"][0]["run_id"] == run_id and jobs["jobs"][0]["run_attempt"] == 1
+            and jobs["jobs"][0]["status"] == "completed" and jobs["jobs"][0]["conclusion"] == "success",
+            "trusted first-attempt build job did not succeed")
+    if publication is not None:
+        # A stage may precede exactly one publication dispatch. A failed or cancelled
+        # dispatch also consumes it. Repository administrators control run retention.
+        time = run["created_at"]
+        require(matches(time, r"[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}Z"),
+                "invalid build creation time")
+        recent = api(f"{prefix}/actions/workflows/399334190/runs?event=workflow_dispatch"
+                     f"&created=%3E%3D{time}&per_page=100")
+        require(recent["total_count"] == 1 and len(recent["workflow_runs"]) == 1,
+                "staging run has another or unobservable publication dispatch")
+        publisher = recent["workflow_runs"][0]
+        require(publisher["id"] == publication["run_id"] and publisher["run_attempt"] == 1
+                and publisher["workflow_id"] == 399334190 and publisher["head_branch"] == "main"
+                and publisher["head_sha"] == publication["workflow_sha"]
+                and publisher["actor"]["id"] == publisher["triggering_actor"]["id"] == 104075208
+                and datetime.fromisoformat(publisher["created_at"]) >=
+                datetime.fromisoformat(jobs["jobs"][0]["completed_at"]),
+                "staging run does not precede its single approved publication dispatch")
     listed = api(f"{prefix}/actions/runs/{run_id}/artifacts?per_page=100")
     artifacts = listed["artifacts"]
     require(type(listed["total_count"]) is int and listed["total_count"] == 1
             and isinstance(artifacts, list) and len(artifacts) == 1 and artifacts[0]["id"] == artifact_id,
             "staging run is missing its single approved artifact")
     artifact = api(f"{prefix}/actions/artifacts/{artifact_id}")
-    for field in ("id", "name", "digest", "expired", "expires_at", "size_in_bytes", "workflow_run"):
+    for field in ("id", "name", "digest", "expired", "created_at", "expires_at", "size_in_bytes", "workflow_run"):
         require(artifact[field] == artifacts[0][field], "staging artifact metadata changed between requests")
     owner = artifact["workflow_run"]
-    expires = datetime.fromisoformat(artifact["expires_at"].replace("Z", "+00:00"))
+    expires = datetime.fromisoformat(artifact["expires_at"])
+    created = datetime.fromisoformat(artifact["created_at"])
     require(artifact["id"] == artifact_id and artifact["name"] == ARTIFACT and artifact["expired"] is False
-            and expires.tzinfo is not None and expires > now
+            and created <= now < expires and expires - created <= timedelta(days=1)
             and owner["id"] == run_id and owner["repository_id"] == owner["head_repository_id"] == repo_id
             and owner["head_branch"] == "main" and owner["head_sha"] == identity["workflow_sha"]
             and matches(artifact["digest"], DIGEST)
             and type(artifact["size_in_bytes"]) is int and 0 < artifact["size_in_bytes"] <= MAX_ZIP,
             "staging artifact digest, expiration, size or run membership mismatch")
-    return {**identity, "archive_digest": artifact["digest"], "archive_size": artifact["size_in_bytes"]}
+    return {**identity, "archive_digest": artifact["digest"], "archive_size": artifact["size_in_bytes"],
+            "expires_at": artifact["expires_at"]}
 
 
-def copy_hash(source, limit, target=None):
+def copy_hash(source, limit, target=None, deadline=None):
     digest = hashlib.sha256()
     size = 0
     while chunk := source.read(CHUNK):
         size += len(chunk)
+        require(deadline is None or monotonic() < deadline, "stream exceeded its time limit")
         require(size <= limit, "stream exceeds size limit")
         digest.update(chunk)
         if target is not None:
@@ -249,20 +280,23 @@ def download_archive(opener, identity, token, destination):
     # GitHub's Authorization header never accompanies the signed storage request.
     with opener.open(Request(locations[0]), timeout=30) as response, destination.open("xb") as output:
         require(response.status == 200, "staging artifact storage returned an unexpected status")
-        size, digest = copy_hash(response, identity["archive_size"], output)
+        size, digest = copy_hash(response, identity["archive_size"], output, monotonic() + 180)
     require(size == identity["archive_size"] and digest == identity["archive_digest"],
             "downloaded staging ZIP size or digest mismatch")
 
 
 def staging_metadata(env):
     identity = staging_identity(env)
-    public_identity(env)
+    public = public_identity(env)
     opener = build_opener(NoRedirect())
     token = env.get("GH_TOKEN")
     metadata = check_staging(lambda endpoint: api_json(opener, endpoint, token),
-                             identity, datetime.now(timezone.utc))
+                             identity, datetime.now(timezone.utc), public)
     directory = scratch(env)
     directory.mkdir(mode=0o700)
+    space = os.statvfs(directory)
+    required = metadata["archive_size"] + d1_age.MAX_AGE + d1_age.MAX_ENVELOPE + d1_age.MAX_IMAGE
+    require(space.f_bavail * space.f_frsize > required and space.f_favail >= 16, "insufficient verified scratch")
     download_archive(opener, metadata, token, directory / "artifact.zip")
     write_json(directory / "staging.json", metadata)
 
@@ -292,7 +326,7 @@ def check_zip_layout(handle, files, central_offset):
     require(offset == central_offset, "staging ZIP has unexpected local members")
 
 
-def extract_pair(directory, metadata):
+def extract_ciphertext(directory, metadata):
     source = directory / "artifact.zip"
     with source.open("rb") as handle:
         expected_size = metadata["archive_size"]
@@ -301,15 +335,15 @@ def extract_pair(directory, metadata):
         require(size == expected_size and digest == metadata["archive_digest"], "staging ZIP digest mismatch")
         # Bound the central directory before zipfile allocates and parses it.
         end = zipfile._EndRecData(handle)
-        require(end and end[1:5] == [0, 0, 2, 2] and 0 < end[5] <= MAX_JSON
+        require(end and end[1:5] == [0, 0, 1, 1] and 0 < end[5] <= MAX_JSON
                 and end[6] + end[5] == end[9] and end[9] + 22 == size,
-                "staging ZIP directory must describe two entries")
+                "staging ZIP directory must describe one ciphertext")
         handle.seek(0)
         with zipfile.ZipFile(handle) as archive:
             files = archive.infolist()
-            limits = {SUBJECT: MAX_ZIP, "receipt.json": MAX_JSON}
-            require(len(files) == 2 and {file.orig_filename for file in files} == set(limits),
-                    "staging ZIP must contain only the image and receipt")
+            limits = {d1_age.CIPHERTEXT: d1_age.MAX_AGE}
+            require(len(files) == 1 and {file.orig_filename for file in files} == set(limits),
+                    "staging ZIP must contain only the ciphertext")
             for entry in files:
                 mode = (entry.external_attr >> 16) & 0xFFFF
                 require(not entry.is_dir() and stat.S_IFMT(mode) in (0, stat.S_IFREG)
@@ -324,7 +358,7 @@ def extract_pair(directory, metadata):
                 with archive.open(entry) as item, (directory / entry.filename).open("xb") as output:
                     actual, hashes[entry.filename] = copy_hash(item, entry.file_size, output)
                 require(actual == entry.file_size, "staging ZIP entry size does not match")
-    return hashes[SUBJECT]
+    require(hashes[d1_age.CIPHERTEXT] == metadata["ciphertext_digest"], "unapproved ciphertext digest")
 
 
 def candidate(env):
@@ -339,14 +373,17 @@ def candidate(env):
 def verify_receipt(raw, staging, commit, tree, image, subject):
     require(isinstance(raw, dict), "invalid staging receipt")
     config, layers = raw.get("config"), raw.get("diff_ids")
+    inputs = raw.get("inputs_digest")
+    require(matches(inputs, DIGEST), "invalid offline input receipt")
     require(matches(config, DIGEST) and isinstance(layers, list) and 0 < len(layers) <= 64
             and all(matches(layer, DIGEST) for layer in layers), "invalid staged config or DiffIDs")
     require(raw == {
         "source": commit, "tree": tree, "image": image, "node_image": NODE_IMAGE, "config": config,
         "tar_sha256": subject.removeprefix("sha256:"), "diff_ids": layers, "platform": PLATFORM,
         "workflow_sha": staging["workflow_sha"], "run_id": str(staging["run_id"]), "attempt": "1",
+        "inputs_digest": inputs,
     }, "staging receipt does not match the approved run, image or tar digest")
-    return config, layers
+    return config, layers, inputs
 
 
 @dataclass
@@ -570,24 +607,52 @@ def staged_bytes(env):
     directory = scratch(env)
     staging = read_json(directory / "staging.json")
     require(staging == {**staging_identity(env), "archive_digest": staging["archive_digest"],
-                        "archive_size": staging["archive_size"]}
+                        "archive_size": staging["archive_size"], "expires_at": staging["expires_at"]}
             and matches(staging["archive_digest"], DIGEST), "stored staging identity mismatch")
+    require_artifact_live(staging)
     public = public_identity(env)
     commit, tree, image = candidate(env)
-    subject = extract_pair(directory, staging)
+    extract_ciphertext(directory, staging)
+    subject, key = d1_age.decrypt(directory, env, copy_hash)
     receipt = read_json(directory / "receipt.json")
-    config, diff_ids = verify_receipt(receipt, staging, commit, tree, image, subject)
+    config, diff_ids, inputs = verify_receipt(receipt, staging, commit, tree, image, subject)
     verify_image(directory / SUBJECT, image, commit, config, diff_ids)
     predicate = {
         "source_sha": commit, "source_tree": tree, "source_pr": SOURCE_PR,
         "tag": image.rsplit(":", 1)[1], "image": image, "tar_sha256": subject.removeprefix("sha256:"),
         "config": config, "diff_ids": diff_ids, "platform": PLATFORM, "node_base": NODE_IMAGE,
-        "staging": staging, "publication": public,
+        "staging": staging, "publication": public, "recipient": key, "inputs_digest": inputs,
     }
     write_json(directory / "predicate.json", predicate)
     if env.get("GITHUB_OUTPUT"):
         with Path(env["GITHUB_OUTPUT"]).open("a", encoding="utf-8") as output:
             output.write(f"subject_digest={subject}\n")
+
+
+def require_artifact_live(staging):
+    require(datetime.fromisoformat(staging["expires_at"].replace("Z", "+00:00")) > datetime.now(timezone.utc),
+            "staging artifact has expired")
+
+
+def check_freshness(env):
+    directory = scratch(env)
+    expected = read_json(directory / "predicate.json")
+    public = public_identity(env)
+    require_local_window(env)
+    identity = staging_identity(env)
+    opener = build_opener(NoRedirect())
+    token = env.get("GH_TOKEN")
+    current = check_staging(lambda endpoint: api_json(opener, endpoint, token), identity, datetime.now(timezone.utc), public)
+    require(current == expected["staging"], "approved staging identity changed")
+    require_artifact_live(current)
+
+
+def require_local_window(env):
+    predicate = read_json(scratch(env) / "predicate.json")
+    require(predicate["publication"] == public_identity(env), "stored publication identity changed")
+    _, current_key = d1_age.key_pin(env, datetime.now(timezone.utc))
+    require(predicate["recipient"] == current_key, "key pin changed")
+    require_artifact_live(predicate["staging"])
 
 
 def attestation_matches(payload, predicate):
@@ -640,14 +705,16 @@ def verify_attestation(env, runner=subprocess.run):
 
 
 def main(argv=None):
-    commands = {"staging-metadata": staging_metadata, "staged-bytes": staged_bytes, "attestation": verify_attestation}
+    commands = {"staging-metadata": staging_metadata, "staged-bytes": staged_bytes, "attestation": verify_attestation, "freshness": check_freshness, "window": require_local_window}
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("command", choices=commands)
     command = parser.parse_args(argv).command
     os.umask(0o077)
     try:
+        if command in {"staged-bytes", "freshness", "window"}:
+            d1_age.reviewed_pins(os.environ)
         commands[command](os.environ)
-    except VerificationError as error:
+    except (VerificationError, d1_age.TransportError) as error:
         print(f"Private handoff rejected: {error}", file=sys.stderr)
         return 1
     except (AttributeError, EOFError, KeyError, OSError, OverflowError, RuntimeError, TypeError, ValueError,

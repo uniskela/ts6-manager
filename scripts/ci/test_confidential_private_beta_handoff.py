@@ -5,26 +5,32 @@ import hashlib
 import io
 import json
 import stat
+import os
+import subprocess
+import shutil
 import tarfile
 import tempfile
 import unittest
 import warnings
 import zipfile
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from email.message import Message
 from pathlib import Path
+from unittest.mock import patch
 from types import SimpleNamespace
 from urllib.error import HTTPError
 
 import verify_confidential_private_beta_handoff as handoff
+from verify_confidential_private_beta_handoff import d1_age
 
 COMMIT = "a" * 40
 TREE = "b" * 40
-STAGE_SHA = "c" * 40
+STAGE_SHA = "d" * 40
 PUBLIC_SHA = "d" * 40
 TAG = f"private-beta-{COMMIT}"
 IMAGE = f"{handoff.IMAGE}:{TAG}"
-STAGE_REPO = "uniskela/synthetic-staging"
+STAGE_REPO = handoff.REPO
+STAGE_REPO_ID = 1347099998
 NOW = datetime(2026, 11, 29, tzinfo=timezone.utc)
 UNCOMPRESSED = (b"first synthetic layer", b"second synthetic layer")
 INDEX_TYPE = "application/vnd.oci.image.index.v1+json"
@@ -39,28 +45,40 @@ def digest(content):
 
 def stage_fixture(env):
     identity = handoff.staging_identity(env)
-    repo = {"id": 7, "full_name": STAGE_REPO, "private": True}
-    actor = {"id": 9}
+    repo = {"id": STAGE_REPO_ID, "full_name": STAGE_REPO, "private": False}
+    actor = {"id": 104075208}
     prefix = f"repos/{STAGE_REPO}"
     artifact = {
         "id": 11, "name": handoff.ARTIFACT, "digest": digest(b"synthetic zip"), "size_in_bytes": 13,
-        "expired": False, "expires_at": "2026-11-30T00:00:00Z",
-        "workflow_run": {"id": 10, "repository_id": 7, "head_repository_id": 7, "head_branch": "main",
+        "expired": False, "created_at": "2026-11-28T23:59:59Z", "expires_at": "2026-11-29T23:59:59Z",
+        "workflow_run": {"id": 10, "repository_id": STAGE_REPO_ID, "head_repository_id": STAGE_REPO_ID, "head_branch": "main",
                          "head_sha": STAGE_SHA},
     }
     paths = {
         "repo": prefix, "workflow": f"{prefix}/actions/workflows/8", "run": f"{prefix}/actions/runs/10",
+        "jobs": f"{prefix}/actions/runs/10/attempts/1/jobs?per_page=100",
+        "publishing": f"{prefix}/actions/workflows/399334190/runs?event=workflow_dispatch"
+                      "&created=%3E%3D2026-11-28T23:59:00Z&per_page=100",
         "listing": f"{prefix}/actions/runs/10/artifacts?per_page=100", "artifact": f"{prefix}/actions/artifacts/11",
     }
     records = {
-        paths["repo"]: {**repo, "visibility": "private", "default_branch": "main"},
+        paths["repo"]: {**repo, "visibility": "public", "default_branch": "main"},
         paths["workflow"]: {"id": 8, "state": "active", "path": handoff.STAGING_WORKFLOW},
         paths["run"]: {
             "id": 10, "workflow_id": 8, "path": f"{handoff.STAGING_WORKFLOW}@main", "head_branch": "main",
             "head_sha": STAGE_SHA, "event": "workflow_dispatch", "status": "completed", "conclusion": "success",
             "run_attempt": 1, "repository": repo, "head_repository": repo, "actor": actor,
-            "triggering_actor": dict(actor),
+            "triggering_actor": dict(actor), "created_at": "2026-11-28T23:59:00Z",
         },
+        paths["jobs"]: {"total_count": 1, "jobs": [{
+            "name": "Build and encrypt D1 qualification image", "run_id": 10, "run_attempt": 1,
+            "status": "completed", "conclusion": "success", "completed_at": "2026-11-28T23:59:59Z",
+        }]},
+        paths["publishing"]: {"total_count": 1, "workflow_runs": [{
+            "id": 12, "run_attempt": 1, "workflow_id": 399334190, "head_branch": "main",
+            "head_sha": PUBLIC_SHA, "created_at": "2026-11-29T00:00:00Z",
+            "actor": actor, "triggering_actor": actor,
+        }]},
         paths["listing"]: {"total_count": 1, "artifacts": [copy.deepcopy(artifact)]},
         paths["artifact"]: artifact,
     }
@@ -131,8 +149,9 @@ class HandoffTests(unittest.TestCase):
         self.addCleanup(temporary.cleanup)
         self.env = {
             "RUNNER_TEMP": temporary.name, "GITHUB_OUTPUT": str(Path(temporary.name) / "output"),
-            "STAGING_REPO": STAGE_REPO, "STAGING_REPO_ID": "7", "STAGING_WORKFLOW_ID": "8",
-            "STAGING_WORKFLOW_REF": STAGE_SHA, "STAGING_ACTOR_ID": "9", "STAGING_RUN": "10",
+            "STAGING_WORKFLOW_ID": "8", "STAGING_RUN": "10",
+            "APPROVED_STAGING_CIPHERTEXT_SHA256": digest(b"ciphertext").removeprefix("sha256:"),
+            "GITHUB_ACTOR_ID": "104075208", "APPROVED_PUBLISH_ACTOR_ID": "104075208",
             "APPROVED_STAGING_RUN": "10", "STAGING_ARTIFACT": "11", "APPROVED_STAGING_ARTIFACT": "11",
             "APPROVED_PUBLIC_WORKFLOW_SHA": PUBLIC_SHA, "GITHUB_WORKFLOW_SHA": PUBLIC_SHA,
             "GITHUB_SHA": PUBLIC_SHA, "GITHUB_REPOSITORY": handoff.REPO, "GITHUB_REF": handoff.SOURCE_REF,
@@ -145,26 +164,28 @@ class HandoffTests(unittest.TestCase):
 
     def test_exact_staging_identity_and_metadata(self):
         identity, _, records = stage_fixture(self.env)
-        result = handoff.check_staging(records.__getitem__, identity, NOW)
+        result = handoff.check_staging(records.__getitem__, identity, NOW, handoff.public_identity(self.env))
         self.assertEqual(result["archive_digest"], digest(b"synthetic zip"))
         self.assertEqual(result["artifact_id"], 11)
         self.assertEqual(result["run_id"], 10)
-        for name, value in (("STAGING_RUN", "14"), ("STAGING_ACTOR_ID", " 9"), ("STAGING_ARTIFACT", "01")):
+        for name, value in (("STAGING_RUN", "14"), ("APPROVED_STAGING_CIPHERTEXT_SHA256", " 9"), ("STAGING_ARTIFACT", "01")):
             with self.subTest(name=name), self.assertRaises(handoff.VerificationError):
                 handoff.staging_identity({**self.env, name: value})
 
     def test_staging_rejects_mismatched_privacy_workflow_actor_run_and_artifact(self):
         for key, overrides in (
-            ("repo", {"private": False}), ("repo", {"id": 6}),
+            ("repo", {"private": True}), ("repo", {"id": 6}),
             ("workflow", {"path": ".github/workflows/wrong.yml"}), ("workflow", {"state": "disabled_manually"}),
             ("run", {"id": 14}), ("run", {"run_attempt": 2}), ("run", {"actor": {"id": 6}}),
             ("run", {"triggering_actor": {"id": 6}}), ("run", {"head_branch": "side"}),
             ("run", {"path": f"{handoff.STAGING_WORKFLOW}@side"}), ("run", {"head_sha": "a" * 40}),
             ("run", {"event": "push"}), ("run", {"conclusion": "failure"}),
+            ("jobs", {"total_count": 0}), ("jobs", {"jobs": []}),
+            ("publishing", {"total_count": 2}), ("publishing", {"workflow_runs": []}),
             ("listing", {"total_count": 2}), ("listing", {"artifacts": []}),
             ("artifact", {"expired": True}), ("artifact", {"expires_at": "2026-11-28T23:59:59Z"}),
             ("artifact", {"digest": "invalid"}), ("artifact", {"name": "unexpected"}),
-            ("artifact", {"workflow_run": {"id": 14, "repository_id": 7, "head_repository_id": 7,
+            ("artifact", {"workflow_run": {"id": 14, "repository_id": STAGE_REPO_ID, "head_repository_id": STAGE_REPO_ID,
                                           "head_branch": "main", "head_sha": STAGE_SHA}}),
         ):
             with self.subTest(key=key, overrides=overrides):
@@ -173,7 +194,7 @@ class HandoffTests(unittest.TestCase):
                 if key == "artifact":
                     records[paths["listing"]]["artifacts"][0].update(overrides)
                 with self.assertRaises(handoff.VerificationError):
-                    handoff.check_staging(records.__getitem__, identity, NOW)
+                    handoff.check_staging(records.__getitem__, identity, NOW, handoff.public_identity(self.env))
 
     def test_download_checks_redirect_and_withholds_authorization_from_storage(self):
         body = b"synthetic zip"
@@ -216,26 +237,28 @@ class HandoffTests(unittest.TestCase):
         return {"archive_size": archive.stat().st_size, "archive_digest": digest(archive.read_bytes())}
 
     def test_zip_rejects_tampering_traversal_symlinks_duplicates_and_unexpected_files(self):
-        symlink = zipfile.ZipInfo("receipt.json")
+        name = d1_age.CIPHERTEXT
+        cipher = b"ciphertext"
+        symlink = zipfile.ZipInfo(name)
         symlink.create_system = 3
         symlink.external_attr = (stat.S_IFLNK | 0o700) << 16
         for entries in (
-            [(handoff.SUBJECT, b"image"), ("../receipt.json", b"receipt")],
-            [(handoff.SUBJECT, b"image"), ("/receipt.json", b"receipt")],
-            [(handoff.SUBJECT, b"image"), (symlink, b"receipt")],
-            [(handoff.SUBJECT, b"image"), (handoff.SUBJECT, b"image")],
-            [(handoff.SUBJECT, b"image"), ("receipt.json", b"receipt"), ("other", b"extra")],
+            [("../handoff.age", cipher)], [("/handoff.age", cipher)], [(symlink, cipher)],
+            [(name, cipher), (name, cipher)], [(name, cipher), ("receipt.json", cipher)],
         ):
             with self.subTest(entries=[name for name, _ in entries]), self.assertRaises(handoff.VerificationError):
-                handoff.extract_pair(self.scratch, self.write_zip(entries))
-        good = self.write_zip([(handoff.SUBJECT, b"image"), ("receipt.json", b"receipt")])
+                handoff.extract_ciphertext(self.scratch, {**self.write_zip(entries), "ciphertext_digest": digest(cipher)})
+        good = {**self.write_zip([(name, cipher)]), "ciphertext_digest": digest(cipher)}
         with self.assertRaises(handoff.VerificationError):
-            handoff.extract_pair(self.scratch, {**good, "archive_digest": digest(b"wrong")})
+            handoff.extract_ciphertext(self.scratch, {**good, "archive_digest": digest(b"wrong")})
+        with self.assertRaises(handoff.VerificationError):
+            handoff.extract_ciphertext(self.scratch, {**good, "ciphertext_digest": digest(b"wrong")})
+        (self.scratch / name).unlink()
         archive = self.scratch / "artifact.zip"
         prefixed = b"unindexed content" + archive.read_bytes()
         archive.write_bytes(prefixed)
         with self.assertRaises(handoff.VerificationError):
-            handoff.extract_pair(self.scratch, {"archive_size": len(prefixed), "archive_digest": digest(prefixed)})
+            handoff.extract_ciphertext(self.scratch, {"archive_size": len(prefixed), "archive_digest": digest(prefixed)})
 
     def test_zip_accepts_pinned_upload_stream_data_descriptors(self):
         class Stream(io.BytesIO):
@@ -244,13 +267,13 @@ class HandoffTests(unittest.TestCase):
 
         stream = Stream()
         with zipfile.ZipFile(stream, "w") as out:
-            out.writestr(handoff.SUBJECT, b"image")
-            out.writestr("receipt.json", b"receipt")
+            out.writestr(d1_age.CIPHERTEXT, b"ciphertext")
         body = stream.getvalue()
         (self.scratch / "artifact.zip").write_bytes(body)
-        self.assertEqual(handoff.extract_pair(self.scratch, {
-            "archive_size": len(body), "archive_digest": digest(body),
-        }), digest(b"image"))
+        handoff.extract_ciphertext(self.scratch, {
+            "archive_size": len(body), "archive_digest": digest(body), "ciphertext_digest": digest(b"ciphertext"),
+        })
+        self.assertEqual((self.scratch / d1_age.CIPHERTEXT).read_bytes(), b"ciphertext")
 
     def test_image_archive_of_one_platform_with_oci_and_classic_docker(self):
         for classic in (False, True):
@@ -283,14 +306,131 @@ class HandoffTests(unittest.TestCase):
             "source": COMMIT, "tree": TREE, "image": IMAGE, "platform": handoff.PLATFORM,
             "node_image": handoff.NODE_IMAGE,
             "tar_sha256": subject.removeprefix("sha256:"), "config": config, "diff_ids": layers,
-            "workflow_sha": STAGE_SHA, "run_id": "10", "attempt": "1",
+            "workflow_sha": STAGE_SHA, "run_id": "10", "attempt": "1", "inputs_digest": digest(b"inputs"),
         }
         for change in (
             {"attempt": "2"}, {"run_id": "7"}, {"source": TREE}, {"tree": COMMIT}, {"platform": "linux/arm64"},
-            {"tar_sha256": "0" * 64}, {"workflow_sha": PUBLIC_SHA}, {"node_image": "node:latest"}, {"unknown": True},
+            {"tar_sha256": "0" * 64}, {"workflow_sha": "e" * 40}, {"node_image": "node:latest"}, {"unknown": True},
         ):
             with self.subTest(change=change), self.assertRaises(handoff.VerificationError):
                 handoff.verify_receipt({**receipt, **change}, staged, COMMIT, TREE, IMAGE, subject)
+
+    def prepare_age(self):
+        program_dir = os.environ.get("D1_TEST_AGE_DIR")
+        if not program_dir:
+            self.skipTest("D1_TEST_AGE_DIR must point to the verified age tools")
+        destination = Path(self.env["RUNNER_TEMP"]) / "d1-age"
+        destination.mkdir()
+        for name in ("age", "age-keygen"):
+            shutil.copy2(Path(program_dir) / name, destination)
+        keygen = d1_age.tool(self.env, "age-keygen", d1_age.KEYGEN_SHA256)
+        identity = subprocess.check_output([keygen], stderr=subprocess.DEVNULL, text=True)
+        recipient = subprocess.check_output([keygen, "-y"], input=identity,
+                                            stderr=subprocess.DEVNULL, text=True).strip()
+        now = datetime.now(timezone.utc)
+        self.env.update({
+            "D1_HANDOFF_RECIPIENT": recipient,
+            "D1_HANDOFF_RECIPIENT_SHA256": digest(recipient.encode()).removeprefix("sha256:"),
+            "D1_HANDOFF_NOT_BEFORE": (now - timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "D1_HANDOFF_NOT_AFTER": (now + timedelta(minutes=1)).strftime("%Y-%m-%dT%H:%M:%SZ"),
+            "D1_HANDOFF_AGE_IDENTITY": identity,
+        })
+
+    def test_age_rejects_tampering_wrong_identity_and_extra_recipient(self):
+        self.prepare_age()
+        before = dict(self.env)
+        (self.scratch / handoff.SUBJECT).write_bytes(b"synthetic image")
+        (self.scratch / "receipt.json").write_bytes(b"{}")
+        d1_age.encrypt(self.scratch, self.env)
+        source = self.scratch / d1_age.CIPHERTEXT
+        cipher = source.read_bytes()
+        for invalid in (cipher[:-1], cipher[:-1] + bytes([cipher[-1] ^ 1]), b"armor\n" + cipher):
+            source.write_bytes(invalid)
+            with self.assertRaises(d1_age.TransportError):
+                d1_age.decrypt(self.scratch, dict(before), handoff.copy_hash)
+            self.assertFalse((self.scratch / "identity").exists())
+            self.assertFalse((self.scratch / "handoff.tar").exists())
+        source.write_bytes(cipher)
+        keygen = d1_age.tool(before, "age-keygen", d1_age.KEYGEN_SHA256)
+        wrong = subprocess.check_output([keygen], stderr=subprocess.DEVNULL, text=True)
+        with self.assertRaisesRegex(d1_age.TransportError, "does not match"):
+            d1_age.decrypt(self.scratch, {**before, "D1_HANDOFF_AGE_IDENTITY": wrong}, handoff.copy_hash)
+        age = d1_age.tool(before, "age", d1_age.AGE_SHA256)
+        other = subprocess.check_output([keygen, "-y"], input=wrong, text=True,
+                                        stderr=subprocess.DEVNULL).strip()
+        source.write_bytes(subprocess.check_output(
+            [age, "-r", before["D1_HANDOFF_RECIPIENT"], "-r", other], input=b"synthetic",
+            stderr=subprocess.DEVNULL,
+        ))
+        with self.assertRaisesRegex(d1_age.TransportError, "recipient or header"):
+            d1_age.decrypt(self.scratch, dict(before), handoff.copy_hash)
+
+    def test_key_window_and_plaintext_limits(self):
+        self.prepare_age()
+        for change in ({"D1_HANDOFF_NOT_AFTER": "2000-01-01T00:00:00Z"},
+                       {"D1_HANDOFF_NOT_BEFORE": "2000-01-01T00:00:00Z"},
+                       {"D1_HANDOFF_RECIPIENT_SHA256": "0" * 64}):
+            with self.subTest(change=change), self.assertRaises(d1_age.TransportError):
+                d1_age.key_pin({**self.env, **change}, datetime.now(timezone.utc))
+        subject = self.scratch / handoff.SUBJECT
+        receipt = self.scratch / "receipt.json"
+        subject.write_bytes(b"image")
+        receipt.write_bytes(b"receipt")
+        d1_age.encrypt(self.scratch, self.env)
+        subject.unlink()
+        receipt.unlink()
+        with patch.object(d1_age, "MAX_ENVELOPE", 1), self.assertRaisesRegex(
+            d1_age.TransportError, "output exceeds size limit"
+        ):
+            d1_age.decrypt(self.scratch, dict(self.env), handoff.copy_hash)
+        self.assertFalse(subject.exists())
+        self.assertFalse(receipt.exists())
+        self.assertFalse((self.scratch / "handoff.tar").exists())
+
+    def test_plain_envelope_rejects_extra_duplicate_link_oversized_and_malformed_members(self):
+        image = handoff.SUBJECT
+        files = {image: 8, "receipt.json": 8}
+
+        def envelope(members):
+            stream = io.BytesIO()
+            with tarfile.open(fileobj=stream, mode="w", format=tarfile.USTAR_FORMAT) as output:
+                for name, kind, payload in members:
+                    entry = tarfile.TarInfo(name)
+                    entry.type = kind
+                    entry.size = len(payload)
+                    if kind == tarfile.SYMTYPE:
+                        entry.linkname = image
+                    output.addfile(entry, io.BytesIO(payload))
+            return stream.getvalue()
+
+        regular = tarfile.REGTYPE
+        normal = [(image, regular, b"audio"), ("receipt.json", regular, b"{}")]
+        good = envelope(normal)
+        bad = (
+            envelope([*normal, ("extra", regular, b"extra")]),
+            envelope([normal[0], normal[0], normal[1]]),
+            envelope([normal[0], ("receipt.json", tarfile.SYMTYPE, b"")]),
+            envelope([(image, regular, b"012345678"), normal[1]]),
+            good[:514],
+            good[:517] + b"X" + good[518:],
+            good + b"extra",
+            bytes(512) + good,
+        )
+        source = self.scratch / "inner.tar"
+        for number, value in enumerate(bad):
+            source.write_bytes(value)
+            with self.subTest(case=number), self.assertRaises((d1_age.TransportError, tarfile.TarError)):
+                d1_age.unpack(self.scratch, source, files, handoff.copy_hash)
+            self.assertFalse((self.scratch / image).exists())
+            self.assertFalse((self.scratch / "receipt.json").exists())
+
+    def test_rejects_substituted_publication_and_prior_dispatch(self):
+        for change in ({"id": 13}, {"run_attempt": 2}, {"head_sha": "f" * 40},
+                       {"created_at": "2026-11-28T23:58:59Z"}):
+            identity, paths, records = stage_fixture(self.env)
+            records[paths["publishing"]]["workflow_runs"][0].update(change)
+            with self.subTest(change=change), self.assertRaises(handoff.VerificationError):
+                handoff.check_staging(records.__getitem__, identity, NOW, handoff.public_identity(self.env))
 
     def predicate(self):
         content, config, layers = synthetic_image()
@@ -299,9 +439,20 @@ class HandoffTests(unittest.TestCase):
             "node_image": handoff.NODE_IMAGE,
             "tar_sha256": digest(content).removeprefix("sha256:"), "config": config,
             "diff_ids": layers, "workflow_sha": STAGE_SHA, "run_id": "10", "attempt": "1",
+            "inputs_digest": digest(b"inputs"),
         }
-        archive = self.write_zip([(handoff.SUBJECT, content), ("receipt.json", json.dumps(receipt).encode())])
-        handoff.write_json(self.scratch / "staging.json", {**handoff.staging_identity(self.env), **archive})
+        self.prepare_age()
+        (self.scratch / handoff.SUBJECT).write_bytes(content)
+        handoff.write_json(self.scratch / "receipt.json", receipt)
+        d1_age.encrypt(self.scratch, self.env)
+        cipher = (self.scratch / d1_age.CIPHERTEXT).read_bytes()
+        self.env["APPROVED_STAGING_CIPHERTEXT_SHA256"] = digest(cipher).removeprefix("sha256:")
+        archive = self.write_zip([(d1_age.CIPHERTEXT, cipher)])
+        for name in (handoff.SUBJECT, "receipt.json", d1_age.CIPHERTEXT):
+            (self.scratch / name).unlink()
+        handoff.write_json(self.scratch / "staging.json", {
+            **handoff.staging_identity(self.env), **archive, "expires_at": self.env["D1_HANDOFF_NOT_AFTER"],
+        })
         handoff.staged_bytes(self.env)
         self.assertEqual(Path(self.env["GITHUB_OUTPUT"]).read_text(), f"subject_digest={digest(content)}\n")
         return handoff.read_json(self.scratch / "predicate.json")
