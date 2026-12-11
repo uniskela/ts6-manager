@@ -2,6 +2,14 @@
 
 All notable changes to this opinionated fork of [clusterzx/ts6-manager](https://github.com/clusterzx/ts6-manager) are documented here. See [CREDITS.md](CREDITS.md) for upstream and fork attribution.
 
+## [1.12.2](https://github.com/uniskela/ts6-manager/compare/v1.12.1...v1.12.2) (2026-12-11)
+
+
+### Bug Fixes
+
+* **auth:** wait longer for a SQLite connection in interactive transactions ([efbea7c](https://github.com/uniskela/ts6-manager/commit/efbea7cd7f526784915988691efbb228618b0d3c))
+* **deps:** update yt-dlp to 2026.12.06 ([#734](https://github.com/uniskela/ts6-manager/issues/734)) ([efbea7c](https://github.com/uniskela/ts6-manager/commit/efbea7cd7f526784915988691efbb228618b0d3c))
+
 ## [1.12.1](https://github.com/uniskela/ts6-manager/compare/v1.12.0...v1.12.1) (2026-11-30)
 
 
