@@ -1,0 +1,36 @@
+#!/usr/bin/env bash
+set -euo pipefail
+NFT=/usr/sbin/nft
+CONF=/etc/ts6-live/firewall.nft
+verify(){
+    local chain
+    chain=$($NFT list chain inet ts6_live rtmps_gate)
+    grep -Eq 'type filter hook input priority (filter[[:space:]]*-[[:space:]]*10|-10); policy accept;' <<< "$chain"
+    grep -Eq '^[[:space:]]*iifname "lo" return[[:space:]]*$' <<< "$chain"
+    grep -Eq '^[[:space:]]*tcp dport 1936 ip saddr @allowed_ipv4 meta mark set 0x5453364c return[[:space:]]*$' <<< "$chain"
+    grep -Eq '^[[:space:]]*tcp dport 1936 ip6 saddr @allowed_ipv6 meta mark set 0x5453364c return[[:space:]]*$' <<< "$chain"
+    grep -Eq '^[[:space:]]*tcp dport 1936 counter packets [0-9]+ bytes [0-9]+ drop[[:space:]]*$' <<< "$chain"
+    "$NFT" -j list chain inet ts6_live rtmps_gate | python3 -c 'import json,sys; a=json.load(sys.stdin)["nftables"]; c=[x["chain"] for x in a if "chain" in x]; r=[x["rule"] for x in a if "rule" in x]; sys.exit(0 if len(c)==1 and c[0].get("hook")=="input" and c[0].get("prio")==-10 and c[0].get("policy")=="accept" and len(r)==4 else 1)'
+    "$NFT" list set inet ts6_live allowed_ipv4 >/dev/null
+    "$NFT" list set inet ts6_live allowed_ipv6 >/dev/null
+    local cmd chain first second
+    for pair in 'iptables ufw-before-input' 'ip6tables ufw6-before-input'; do
+        read -r cmd chain <<< "$pair"
+        "$cmd" -C INPUT -j "$chain"
+        "$cmd" -C "$chain" ! -i lo -p tcp --dport 1936 -m mark --mark 0x5453364c -j ACCEPT
+        "$cmd" -C "$chain" ! -i lo -p tcp --dport 1936 -j DROP
+        # Must precede the usual ESTABLISHED/RELATED accept rule.
+        first=$("$cmd" -S "$chain" | awk '/^-A / && ++n==1 {print}')
+        second=$("$cmd" -S "$chain" | awk '/^-A / && ++n==2 {print}')
+        [[ "$first" == *'--dport 1936 '* && "$first" == *'--mark 0x5453364c'* && "$first" == *' -j ACCEPT' ]]
+        [[ "$second" == *'--dport 1936 '* && "$second" == *' -j DROP' ]]
+    done
+}
+case ${1:-} in
+  load)
+    # Called before sync begins, with proxy stopped by systemd ordering.
+    { if "$NFT" list table inet ts6_live >/dev/null 2>&1; then printf 'delete table inet ts6_live\n'; fi; cat "$CONF"; } | "$NFT" -f -
+    verify ;;
+  verify) verify ;;
+  *) exit 2 ;;
+esac

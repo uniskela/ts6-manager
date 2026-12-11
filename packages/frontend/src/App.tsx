@@ -62,6 +62,7 @@ const MusicBots = lazy(() => import('@/pages/media-bots/MusicBots'));
 const BotHub = lazy(() => import('@/pages/BotHub'));
 const BotConsole = lazy(() => import('@/pages/bot-hub/BotConsole'));
 const Iptv = lazy(() => import('@/pages/Iptv'));
+const LocalMedia = lazy(() => import('@/pages/LocalMedia'));
 const Settings = lazy(() => import('@/pages/Settings'));
 const NotFound = lazy(() => import('@/pages/NotFound'));
 const WidgetPage = lazy(() => import('@/pages/WidgetPage'));
@@ -107,6 +108,7 @@ export function App() {
               <Route path="/media-bots" element={<AdminRoute><MusicBots /></AdminRoute>} />
               <Route path="/music-bots" element={<MusicBotsRedirect />} />
               <Route path="/iptv" element={<AdminRoute><Iptv /></AdminRoute>} />
+              <Route path="/local-media" element={<AdminRoute><LocalMedia /></AdminRoute>} />
               <Route path="/settings" element={<Settings />} />
               <Route path="*" element={<NotFound />} />
             </Route>
