@@ -10,6 +10,12 @@ The compatibility workflow below starts that image. Older versions are not inten
 
 The TeamSpeak client 6.0.0-beta5 needs ts6-manager 1.11.2 or newer for viewers; see [Troubleshooting](troubleshooting.md#teamspeak-600-beta5-never-answers-a-stream). That client note is separate from the server pin above.
 
+## Client 6.0.0-beta5.2
+
+TeamSpeak client 6.0.0-beta5.2 loads remote images only over HTTPS. A channel banner, including one hosted here, needs an `https://` URL to appear in that client. See [Hosted channel banners](server-management.md#hosted-channel-banners).
+
+A channel-file download from that client keeps an existing file of the same name. Office documents and applications are shown in their folder instead of opening. Upload and download stay in the TeamSpeak client. See [Files and logs](server-management.md#files-and-logs).
+
 ## Recommended Query settings
 
 Configure these variables on the **TeamSpeak server/container**, not the TS6 Manager container:

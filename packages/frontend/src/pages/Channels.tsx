@@ -829,7 +829,7 @@ export default function Channels() {
                   placeholder="https://… or ts3image://…"
                 />
                 <p className="text-[10px] text-muted-foreground mt-1">
-                  The image TS6 shows for this channel. Paste any image link (<span className="font-mono">https://</span> or <span className="font-mono">ts3image://</span>), or pick an uploaded image below to fill this in.
+                  The image TS6 shows for this channel. Paste an <span className="font-mono">https://</span> or <span className="font-mono">ts3image://</span> link, or pick an uploaded image below. TeamSpeak client 6.0.0-beta5.2 loads remote images only over HTTPS.
                 </p>
                 <HostedBannerPicker
                   value={editForm.channel_banner_gfx_url}
