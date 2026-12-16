@@ -2,6 +2,17 @@
 
 All notable changes to this opinionated fork of [clusterzx/ts6-manager](https://github.com/clusterzx/ts6-manager) are documented here. See [CREDITS.md](CREDITS.md) for upstream and fork attribution.
 
+## [1.12.2](https://github.com/uniskela/ts6-manager/compare/v1.12.1...v1.12.2) (2026-12-16)
+
+
+### Bug Fixes
+
+* **auth:** wait longer for a SQLite connection in interactive transactions ([efbea7c](https://github.com/uniskela/ts6-manager/commit/efbea7cd7f526784915988691efbb228618b0d3c))
+* **deps:** build the sidecar with Go 1.26.12 ([#767](https://github.com/uniskela/ts6-manager/issues/767)) ([89e47c6](https://github.com/uniskela/ts6-manager/commit/89e47c6596f651de8c79d3e88a3c804f14134eb5))
+* **deps:** bump googleapis/release-please-action ([#754](https://github.com/uniskela/ts6-manager/issues/754)) ([954f739](https://github.com/uniskela/ts6-manager/commit/954f739fa4f68bd489332d36c8a8007e3c8a6985))
+* **deps:** update yt-dlp to 2026.12.06 ([#734](https://github.com/uniskela/ts6-manager/issues/734)) ([efbea7c](https://github.com/uniskela/ts6-manager/commit/efbea7cd7f526784915988691efbb228618b0d3c))
+* **deps:** update yt-dlp to 2026.12.12 ([#766](https://github.com/uniskela/ts6-manager/issues/766)) ([52f1491](https://github.com/uniskela/ts6-manager/commit/52f1491b87ef68880e84ab818757440459d6cb6d))
+
 ## [1.12.1](https://github.com/uniskela/ts6-manager/compare/v1.12.0...v1.12.1) (2026-11-30)
 
 
