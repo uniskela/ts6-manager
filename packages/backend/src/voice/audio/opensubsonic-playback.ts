@@ -73,6 +73,18 @@ function sameServer(base: string, stream: string): boolean {
   return next.origin === saved.origin && next.pathname === `${savedPath}/rest/download`;
 }
 
+async function fetchReportedPath(cfg: OpenSubsonicConfig, trackId: string): Promise<string | null> {
+  try {
+    const localAllowlist = allowlistForBaseUrl(cfg.url);
+    const check = await validateUrl(cfg.url, { allowedProtocols: ['http:', 'https:'], localAllowlist });
+    if (!check.valid) return null;
+    const track = await getTrack({ ...cfg, requestTimeoutMs: 5_000 }, trackId);
+    return track.path;
+  } catch {
+    return null;
+  }
+}
+
 async function resolveMountedFile(
   store: OpenSubsonicStore,
   cfg: OpenSubsonicConfig,
@@ -83,13 +95,8 @@ async function resolveMountedFile(
   if (!cfg.musicFolder) return null;
   let reported = await store.reportedPath(serverConfigId, reference);
   if (!reported) {
-    try {
-      const track = await getTrack({ ...cfg, requestTimeoutMs: 5_000 }, trackId);
-      reported = track.path;
-      if (reported) await store.rememberPath(serverConfigId, reference, reported);
-    } catch {
-      reported = null;
-    }
+    reported = await fetchReportedPath(cfg, trackId);
+    if (reported) await store.rememberPath(serverConfigId, reference, reported);
   }
   return resolveLocalFile(cfg.musicFolder, reported);
 }

@@ -145,7 +145,7 @@ export function setOpenSubsonicFetchForTests(fn: typeof fetch | null): void {
 
 async function request(url: string, timeoutMs: number): Promise<Response> {
   try {
-    return await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs) });
+    return await fetchImpl(url, { signal: AbortSignal.timeout(timeoutMs), redirect: 'manual' });
   } catch (err) {
     throw new Error(describeNetworkError(err), { cause: err });
   }
@@ -162,6 +162,9 @@ function asList(value: unknown): Record<string, unknown>[] {
 
 async function call(cfg: OpenSubsonicConfig, endpoint: string, extra: Record<string, string> = {}): Promise<Record<string, unknown>> {
   const res = await request(buildUrl(cfg, endpoint, extra), cfg.requestTimeoutMs ?? 15_000);
+  if (res.status >= 300 && res.status < 400) {
+    throw new Error('Navidrome redirected the request. Save the final server URL instead.');
+  }
   if (!res.ok) throw new Error(`Navidrome answered HTTP ${res.status}`);
   const body: unknown = await res.json().catch(() => null);
   const sr = isRecord(body) ? body['subsonic-response'] : null;

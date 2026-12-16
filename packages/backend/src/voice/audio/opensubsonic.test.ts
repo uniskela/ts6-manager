@@ -8,6 +8,7 @@ import {
   buildStreamUrl,
   describeNetworkError,
   normalizeBaseUrl,
+  ping,
   searchTracks,
   setOpenSubsonicFetchForTests,
   validateSearchQuery,
@@ -76,5 +77,15 @@ describe('OpenSubsonic network errors', () => {
     assert.equal(describeNetworkError(Object.assign(new Error('timed out'), { name: 'TimeoutError' })), MSG_TIMEOUT);
     assert.equal(describeNetworkError(Object.assign(new Error('fetch failed'), { cause: { code: 'ECONNREFUSED' } })), MSG_UNREACHABLE);
     assert.equal(MSG_UNREACHABLE.includes('nd.example'), false);
+  });
+
+  it('does not follow HTTP redirects from Navidrome', async () => {
+    let seenRedirect: RequestRedirect | undefined;
+    setOpenSubsonicFetchForTests(async (_input, init) => {
+      seenRedirect = init?.redirect;
+      return new Response(null, { status: 302, headers: { location: 'http://127.0.0.1/' } });
+    });
+    await assert.rejects(() => ping(cfg), /redirected/i);
+    assert.equal(seenRedirect, 'manual');
   });
 });

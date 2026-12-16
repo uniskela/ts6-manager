@@ -189,7 +189,8 @@ async function requireConfig(req: Request): Promise<OpenSubsonicConfig> {
     throw new AppError(400, err instanceof Error ? err.message : 'Navidrome settings could not be read');
   }
   if (!cfg) throw new AppError(400, 'Save the Navidrome URL, user name and password first');
-  return cfg;
+  const url = await assertBaseUrl(cfg.url);
+  return { ...cfg, url };
 }
 
 function failure(err: unknown): AppError {

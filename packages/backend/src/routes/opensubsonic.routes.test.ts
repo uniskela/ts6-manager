@@ -153,4 +153,24 @@ describe('OpenSubsonic settings', () => {
     assert.equal('subsonicPath' in addA.body, false);
     assert.equal('subsonicPath' in addB.body, false);
   });
+
+  it('re-validates the saved URL before contacting Navidrome', async () => {
+    const fixture = app();
+    fixture.rows.set(3, {
+      serverConfigId: 3,
+      enabled: true,
+      url: 'http://127.0.0.1:4533',
+      username: 'alice',
+      password: encrypt('topsecret'),
+      musicFolder: null,
+    });
+    let called = false;
+    setOpenSubsonicFetchForTests(async () => {
+      called = true;
+      return new Response('{}', { status: 200 });
+    });
+    const res = await request(fixture.server, 'POST', '/servers/3/opensubsonic/test');
+    assert.equal(res.status, 400);
+    assert.equal(called, false);
+  });
 });
