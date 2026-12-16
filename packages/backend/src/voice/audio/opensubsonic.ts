@@ -118,7 +118,9 @@ export function normalizeBaseUrl(raw: string): string {
 }
 
 export function buildAuthParams(username: string, password: string, salt = randomBytes(8).toString('hex')): URLSearchParams {
-  const token = createHash('md5').update(password + salt).digest('hex');
+  // The OpenSubsonic token is defined as MD5(password + salt). The password is stored with AES-GCM, not this hash.
+  // codeql[js/insufficient-password-hash]
+  const token = createHash('md5').update(password + salt).digest('hex'); // NOSONAR: protocol token, not a stored password hash
   return new URLSearchParams({ u: username, t: token, s: salt, v: API_VERSION, c: CLIENT_NAME, f: 'json' });
 }
 
