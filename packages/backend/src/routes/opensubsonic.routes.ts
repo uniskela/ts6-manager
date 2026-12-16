@@ -69,7 +69,7 @@ async function withTrackAddLock<T>(key: string, work: () => Promise<T>): Promise
 function isWriteConflict(err: unknown): boolean {
   if (!err || typeof err !== 'object') return false;
   const code = 'code' in err ? err.code : undefined;
-  const message = 'message' in err ? String(err.message ?? '') : '';
+  const message = 'message' in err && typeof err.message === 'string' ? err.message : '';
   return code === 'P2034' || code === 'P2028' || /database is locked|SQLITE_BUSY/i.test(message);
 }
 
