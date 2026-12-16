@@ -1514,14 +1514,13 @@ export class VoiceBot extends EventEmitter {
     // fallback for those; restore a clean connected state instead.
     let opened: boolean;
     try {
-      const subsonicRemote = isSubsonicReference(item.filePath) && isRemoteInput(input);
-      opened = await this.startFileStream(
-        input,
-        target,
-        subsonicRemote
+      let onOpenFailure: (() => void) | undefined;
+      if (isRemoteInput(input)) {
+        onOpenFailure = isSubsonicReference(item.filePath)
           ? () => this.failSubsonicOpen()
-          : isRemoteInput(input) ? () => this.playDownloadFallback(item, target) : undefined,
-      );
+          : () => this.playDownloadFallback(item, target);
+      }
+      opened = await this.startFileStream(input, target, onOpenFailure);
     } catch (err) {
       if (owner !== this.playbackOwner) return;
       if (!this._videoStreaming) this.stopAutoStopTimer();

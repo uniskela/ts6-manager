@@ -8,6 +8,7 @@ import {
   getTrack,
   navidromeErrorText,
   ping,
+  stripTrailingSlashes,
   subsonicReference,
   type OpenSubsonicConfig,
 } from './opensubsonic.js';
@@ -68,8 +69,29 @@ export function allowlistForBaseUrl(base: string): LocalHostAllowlist {
 function sameServer(base: string, stream: string): boolean {
   const saved = new URL(base);
   const next = new URL(stream);
-  const savedPath = saved.pathname.replace(/\/+$/, '');
+  const savedPath = stripTrailingSlashes(saved.pathname);
   return next.origin === saved.origin && next.pathname === `${savedPath}/rest/download`;
+}
+
+async function resolveMountedFile(
+  store: OpenSubsonicStore,
+  cfg: OpenSubsonicConfig,
+  serverConfigId: number,
+  trackId: string,
+  reference: string,
+): Promise<string | null> {
+  if (!cfg.musicFolder) return null;
+  let reported = await store.reportedPath(serverConfigId, reference);
+  if (!reported) {
+    try {
+      const track = await getTrack({ ...cfg, requestTimeoutMs: 5_000 }, trackId);
+      reported = track.path;
+      if (reported) await store.rememberPath(serverConfigId, reference, reported);
+    } catch {
+      reported = null;
+    }
+  }
+  return resolveLocalFile(cfg.musicFolder, reported);
 }
 
 /**
@@ -85,20 +107,14 @@ export async function resolveSubsonicPlayback(
   if (!cfg) return null;
   const reference = subsonicReference(trackId);
 
-  if (cfg.musicFolder) {
-    let reported = await store.reportedPath(serverConfigId, reference);
-    if (!reported) {
-      try {
-        const track = await getTrack({ ...cfg, requestTimeoutMs: 5_000 }, trackId);
-        reported = track.path;
-        if (reported) await store.rememberPath(serverConfigId, reference, reported);
-      } catch {
-        reported = null;
-      }
-    }
-    const local = await resolveLocalFile(cfg.musicFolder, reported);
-    if (local) return { input: local, remote: false };
-  }
+  const local = await resolveMountedFile(store, cfg, serverConfigId, trackId, reference);
+  if (local) return { input: local, remote: false };
+
+  const input = buildStreamUrl(cfg, trackId);
+  if (!sameServer(cfg.url, input)) throw new Error(MSG_NOT_CONFIGURED);
+  const localAllowlist = allowlistForBaseUrl(cfg.url);
+  const check = await validateUrl(input, { allowedProtocols: ['http:', 'https:'], localAllowlist });
+  if (!check.valid) throw new Error(navidromeErrorText(check.error ?? 'Navidrome URL is not allowed'));
 
   try {
     await ping({ ...cfg, requestTimeoutMs: 5_000 });
@@ -107,11 +123,6 @@ export async function resolveSubsonicPlayback(
     throw new Error(navidromeErrorText(message));
   }
 
-  const input = buildStreamUrl(cfg, trackId);
-  if (!sameServer(cfg.url, input)) throw new Error(MSG_NOT_CONFIGURED);
-  const localAllowlist = allowlistForBaseUrl(cfg.url);
-  const check = await validateUrl(input, { allowedProtocols: ['http:', 'https:'], localAllowlist });
-  if (!check.valid) throw new Error(navidromeErrorText(check.error ?? 'Navidrome URL is not allowed'));
   return { input, remote: true, localAllowlist };
 }
 

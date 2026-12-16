@@ -48,12 +48,11 @@ export function OpenSubsonicPanel({ configId }: Readonly<{ configId: number }>) 
   const test = useMutation({
     mutationFn: () => openSubsonicApi.test(configId),
     onSuccess: (result) => {
-      const folder = result.folderReadable === null
-        ? ''
-        : result.folderReadable
-          ? ' Music folder is readable.'
-          : ' Music folder is not readable.';
-      toast.success(`Navidrome answered${result.serverVersion ? ` (${result.serverVersion})` : ''}.${folder}`);
+      let folder = '';
+      if (result.folderReadable === true) folder = ' Music folder is readable.';
+      else if (result.folderReadable === false) folder = ' Music folder is not readable.';
+      const version = result.serverVersion ? ` (${result.serverVersion})` : '';
+      toast.success(`Navidrome answered${version}.${folder}`);
     },
   });
   const search = useMutation({
@@ -83,7 +82,7 @@ export function OpenSubsonicPanel({ configId }: Readonly<{ configId: number }>) 
           Add the tracks to a local playlist, then choose that playlist for Auto-DJ.
         </p>
         {settings.isError && <p role="alert" className="text-sm text-destructive">{apiErrorMessage(settings.error, 'Could not load Navidrome settings')}</p>}
-        {settings.isPending && <p role="status" className="text-sm text-muted-foreground">Loading Navidrome settings…</p>}
+        {settings.isPending && <output className="block text-sm text-muted-foreground">Loading Navidrome settings…</output>}
         {settings.data && (
           <form className="space-y-3" onSubmit={(event) => { event.preventDefault(); save.mutate(); }}>
             <div className="flex items-center justify-between gap-3">

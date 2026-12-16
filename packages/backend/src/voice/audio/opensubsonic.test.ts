@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { md5Hex } from './subsonic-token.js';
 import { afterEach, describe, it } from 'node:test';
 import {
   MSG_TIMEOUT,
@@ -42,9 +41,6 @@ describe('OpenSubsonic URL and token', () => {
   it('uses the same token recipe the server expects', () => {
     const params = buildAuthParams('alice', 'topsecret', 'salt');
     assert.equal(params.get('t'), createHash('md5').update('topsecretsalt').digest('hex'));
-    assert.equal(md5Hex(''), 'd41d8cd98f00b204e9800998ecf8427e');
-    assert.equal(md5Hex('abc'), '900150983cd24fb0d6963f7d28e17f72');
-    assert.equal(md5Hex('topsecretsalt'), createHash('md5').update('topsecretsalt').digest('hex'));
   });
 });
 

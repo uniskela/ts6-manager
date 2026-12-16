@@ -1,5 +1,6 @@
 import fs from 'node:fs';
 import path from 'node:path';
+import { stripTrailingSlashes } from './opensubsonic.js';
 
 /**
  * Local-folder playback for OpenSubsonic tracks. When the server's music
@@ -26,7 +27,7 @@ export function validateMusicFolder(input: unknown): string | null {
   if (raw.includes('\0')) throw new Error('Music folder contains an invalid character');
   if (!path.posix.isAbsolute(raw)) throw new Error('Music folder must be an absolute path, for example /media/music');
   if (raw.split('/').includes('..')) throw new Error('Music folder must not contain ".."');
-  const normalized = path.posix.normalize(raw).replace(/\/+$/, '');
+  const normalized = stripTrailingSlashes(path.posix.normalize(raw));
   if (!normalized || normalized === '/') throw new Error('Music folder must not be the root of the file system');
   return normalized;
 }

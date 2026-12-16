@@ -3,7 +3,11 @@ import { requireRole } from '../middleware/rbac.js';
 import { AppError } from '../middleware/error-handler.js';
 import { encrypt } from '../utils/crypto.js';
 import { validateUrl } from '../utils/url-validator.js';
-import { allowlistForBaseUrl } from '../voice/audio/opensubsonic-playback.js';
+import {
+  allowlistForBaseUrl,
+  credentialsFromRow,
+  type OpenSubsonicSettingsRow,
+} from '../voice/audio/opensubsonic-playback.js';
 import { isFolderReadable, validateMusicFolder } from '../voice/audio/opensubsonic-local.js';
 import {
   assertTrackId,
@@ -16,7 +20,6 @@ import {
   validateSearchQuery,
   type OpenSubsonicConfig,
 } from '../voice/audio/opensubsonic.js';
-import { credentialsFromRow, type OpenSubsonicSettingsRow } from '../voice/audio/opensubsonic-playback.js';
 
 export const openSubsonicRoutes: Router = Router({ mergeParams: true });
 
@@ -32,8 +35,79 @@ function settingsTable(req: Request) {
   return req.app.locals.prisma.openSubsonicSettings;
 }
 
-async function savedRow(req: Request): Promise<OpenSubsonicSettingsRow | null> {
+function savedRow(req: Request): Promise<OpenSubsonicSettingsRow | null> {
   return settingsTable(req).findUnique({ where: { serverConfigId: configId(req) } });
+}
+
+const pendingTrackAdds = new Map<string, Promise<void>>();
+
+/**
+ * Serialize concurrent POST /tracks requests for the same (serverConfigId, reference).
+ * Stream songs share filePath = "" on Song, so a global unique constraint on
+ * (serverConfigId, filePath) cannot be added; serializing per track and inserting
+ * inside a transaction prevents duplicate Subsonic rows under concurrent clicks.
+ */
+async function withTrackAddLock<T>(key: string, work: () => Promise<T>): Promise<T> {
+  const previous = pendingTrackAdds.get(key) ?? Promise.resolve();
+  let release: (() => void) | undefined;
+  const current = new Promise<void>((resolve) => {
+    release = resolve;
+  });
+  const chained = previous.then(() => current);
+  pendingTrackAdds.set(key, chained);
+  await previous;
+  try {
+    return await work();
+  } finally {
+    release?.();
+    if (pendingTrackAdds.get(key) === chained) {
+      pendingTrackAdds.delete(key);
+    }
+  }
+}
+
+function isWriteConflict(err: unknown): boolean {
+  if (!err || typeof err !== 'object') return false;
+  const code = 'code' in err ? err.code : undefined;
+  const message = 'message' in err ? String(err.message ?? '') : '';
+  return code === 'P2034' || code === 'P2028' || /database is locked|SQLITE_BUSY/i.test(message);
+}
+
+interface SongRow {
+  subsonicPath?: string | null;
+  [key: string]: unknown;
+}
+
+interface SongTx {
+  song: {
+    findFirst(args: { where: { serverConfigId: number; filePath: string } }): Promise<SongRow | null>;
+    create(args: { data: Record<string, unknown> }): Promise<SongRow>;
+  };
+}
+
+interface SongPrisma extends SongTx {
+  $transaction<T>(fn: (tx: SongTx) => Promise<T>): Promise<T>;
+}
+
+async function createSubsonicSongOnce(
+  prisma: SongPrisma,
+  serverConfigId: number,
+  reference: string,
+  data: Record<string, unknown>,
+): Promise<{ song: SongRow; created: boolean }> {
+  for (let attempt = 1; ; attempt++) {
+    try {
+      return await prisma.$transaction(async (tx) => { // NOSONAR: retries run one after another
+        const existing = await tx.song.findFirst({ where: { serverConfigId, filePath: reference } });
+        if (existing) return { song: existing, created: false };
+        const created = await tx.song.create({ data });
+        return { song: created, created: true };
+      });
+    } catch (err) {
+      if (attempt >= 3 || !isWriteConflict(err)) throw err;
+      await new Promise((resolve) => setTimeout(resolve, 50 * attempt)); // NOSONAR: back off before the next attempt
+    }
+  }
 }
 
 function publicSettings(row: OpenSubsonicSettingsRow | null) {
@@ -148,9 +222,11 @@ openSubsonicRoutes.put('/settings', async (req: Request, res: Response, next) =>
       password,
       musicFolder: body.musicFolder,
     };
-    const row = current
-      ? await settingsTable(req).update({ where: { serverConfigId: id }, data })
-      : await settingsTable(req).create({ data: { serverConfigId: id, ...data } });
+    const row = await settingsTable(req).upsert({
+      where: { serverConfigId: id },
+      update: data,
+      create: { serverConfigId: id, ...data },
+    });
     res.json(publicSettings(row));
   } catch (err) { next(err); }
 });
@@ -201,21 +277,18 @@ openSubsonicRoutes.post('/tracks', async (req: Request, res: Response, next) => 
       throw new AppError(400, err instanceof Error ? err.message : 'OpenSubsonic track id is not valid');
     }
     const reference = subsonicReference(trackId);
-    const existing = await req.app.locals.prisma.song.findFirst({
-      where: { serverConfigId: id, filePath: reference },
-    });
-    if (existing) {
-      const { subsonicPath: _path, ...song } = existing;
-      return res.json(song);
-    }
-    let track;
-    try {
-      track = await getTrack(cfg, trackId);
-    } catch (err) {
-      throw failure(err);
-    }
-    const created = await req.app.locals.prisma.song.create({
-      data: {
+    const result = await withTrackAddLock(`${id}:${reference}`, async () => {
+      const existing = await req.app.locals.prisma.song.findFirst({
+        where: { serverConfigId: id, filePath: reference },
+      });
+      if (existing) return { song: existing, created: false };
+      let track;
+      try {
+        track = await getTrack(cfg, trackId);
+      } catch (err) {
+        throw failure(err);
+      }
+      return createSubsonicSongOnce(req.app.locals.prisma, id, reference, {
         title: track.title,
         artist: track.artist,
         duration: track.duration,
@@ -225,9 +298,9 @@ openSubsonicRoutes.post('/tracks', async (req: Request, res: Response, next) => 
         subsonicPath: track.path,
         fileSize: track.size,
         serverConfigId: id,
-      },
+      });
     });
-    const { subsonicPath: _path, ...song } = created;
-    res.status(201).json(song);
+    const { subsonicPath: _path, ...song } = result.song;
+    res.status(result.created ? 201 : 200).json(song);
   } catch (err) { next(err); }
 });

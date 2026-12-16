@@ -1,4 +1,4 @@
-import { subsonicSalt, subsonicToken } from './subsonic-token.js';
+import { createHash, randomBytes } from 'node:crypto';
 
 /**
  * OpenSubsonic client for Navidrome: ping, search, track details and a stream URL.
@@ -92,6 +92,13 @@ export function describeNetworkError(err: unknown): string {
   return MSG_UNREACHABLE;
 }
 
+/** Strip any trailing forward slashes without regex backtracking. */
+export function stripTrailingSlashes(value: string): string {
+  let end = value.length;
+  while (end > 0 && value.codePointAt(end - 1) === 47) end -= 1;
+  return end === value.length ? value : value.slice(0, end);
+}
+
 /** http(s) origin plus an optional base path. No userinfo, query or fragment. */
 export function normalizeBaseUrl(raw: string): string {
   const text = String(raw ?? '').trim();
@@ -113,12 +120,13 @@ export function normalizeBaseUrl(raw: string): string {
   if (url.pathname.split('/').includes('..')) {
     throw new Error('Navidrome URL must not contain ".."');
   }
-  const path = url.pathname.replace(/\/+$/, '');
+  const path = stripTrailingSlashes(url.pathname);
   return `${url.origin}${path}`;
 }
 
-export function buildAuthParams(username: string, password: string, salt = subsonicSalt()): URLSearchParams {
-  const token = subsonicToken(password, salt);
+export function buildAuthParams(username: string, password: string, salt = randomBytes(8).toString('hex')): URLSearchParams {
+  // The OpenSubsonic token is defined as MD5(password + salt). The password is stored with AES-GCM, not this hash.
+  const token = createHash('md5').update(password + salt).digest('hex'); // NOSONAR: protocol token, not a stored password hash
   return new URLSearchParams({ u: username, t: token, s: salt, v: API_VERSION, c: CLIENT_NAME, f: 'json' });
 }
 

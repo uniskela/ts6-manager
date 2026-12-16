@@ -24,28 +24,35 @@ function app() {
     req.user = { id: 1, role: 'admin', username: 'admin' };
     next();
   });
+  const songTable = {
+    findFirst: async ({ where }: { where: { serverConfigId: number; filePath: string } }) =>
+      songs.find((song) => song.serverConfigId === where.serverConfigId && song.filePath === where.filePath) ?? null,
+    create: async ({ data }: { data: Record<string, unknown> }) => {
+      const row = { id: songs.length + 1, ...data };
+      songs.push(row);
+      return row;
+    },
+  };
   server.locals.prisma = {
     openSubsonicSettings: {
       findUnique: async ({ where }: { where: { serverConfigId: number } }) => rows.get(where.serverConfigId) ?? null,
-      create: async ({ data }: { data: Row }) => {
-        rows.set(data.serverConfigId, data);
-        return data;
-      },
-      update: async ({ where, data }: { where: { serverConfigId: number }; data: Omit<Row, 'serverConfigId'> }) => {
-        const next = { ...rows.get(where.serverConfigId)!, ...data };
+      upsert: async ({
+        where,
+        update,
+        create,
+      }: {
+        where: { serverConfigId: number };
+        update: Omit<Row, 'serverConfigId'>;
+        create: Row;
+      }) => {
+        const existing = rows.get(where.serverConfigId);
+        const next = existing ? { ...existing, ...update } : create;
         rows.set(where.serverConfigId, next);
         return next;
       },
     },
-    song: {
-      findFirst: async ({ where }: { where: { serverConfigId: number; filePath: string } }) =>
-        songs.find((song) => song.serverConfigId === where.serverConfigId && song.filePath === where.filePath) ?? null,
-      create: async ({ data }: { data: Record<string, unknown> }) => {
-        const row = { id: songs.length + 1, ...data };
-        songs.push(row);
-        return row;
-      },
-    },
+    song: songTable,
+    $transaction: async <T>(fn: (tx: { song: typeof songTable }) => Promise<T>) => fn({ song: songTable }),
   };
   server.use('/servers/:configId/opensubsonic', openSubsonicRoutes);
   server.use(errorHandler);
@@ -113,5 +120,37 @@ describe('OpenSubsonic settings', () => {
     assert.equal(res.status, 502);
     assert.match(res.body.error, /not reachable/);
     assert.equal(String(res.body.error).includes('192.0.2.10'), false);
+  });
+
+  it('handles concurrent settings saves and deduplicates concurrent track adds', async () => {
+    const fixture = app();
+    const [saveA, saveB] = await Promise.all([
+      request(fixture.server, 'PUT', '/servers/3/opensubsonic/settings', { ...saved, password: 'topsecret' }),
+      request(fixture.server, 'PUT', '/servers/3/opensubsonic/settings', { ...saved, password: 'topsecret' }),
+    ]);
+    assert.equal(saveA.status, 200);
+    assert.equal(saveB.status, 200);
+
+    let fetchCalls = 0;
+    setOpenSubsonicFetchForTests(async () => {
+      fetchCalls += 1;
+      await new Promise((resolve) => setTimeout(resolve, 25));
+      return new Response(JSON.stringify({
+        'subsonic-response': {
+          status: 'ok',
+          song: { id: 'track1', title: 'Song One', artist: 'Artist', duration: 120, path: '/media/one.mp3', size: 1024 },
+        },
+      }), { status: 200 });
+    });
+
+    const [addA, addB] = await Promise.all([
+      request(fixture.server, 'POST', '/servers/3/opensubsonic/tracks', { id: 'track1' }),
+      request(fixture.server, 'POST', '/servers/3/opensubsonic/tracks', { id: 'track1' }),
+    ]);
+    assert.deepEqual([addA.status, addB.status].sort((a, b) => a - b), [200, 201]);
+    assert.equal(fixture.songs.length, 1);
+    assert.equal(fetchCalls, 1);
+    assert.equal('subsonicPath' in addA.body, false);
+    assert.equal('subsonicPath' in addB.body, false);
   });
 });
