@@ -17,8 +17,9 @@ SRC="$ROOT/packages/sidecar"
 NAME="ts6-media-sidecar"
 
 # The published archives must be built with a patched compiler. The floor is
-# read from the go.mod directive so it cannot drift from the module, and it
-# matches the GO-2026-6859 / CVE-2026-97054 fix line. See #693.
+# read from the go.mod directive so it cannot drift from the module. It stays
+# at or above the GO-2026-6859 / CVE-2026-97054 fix and the Go 1.26.12 stdlib
+# fixes. See #693.
 GO_MIN="$(awk '$1 == "go" { print "go" $2; exit }' "$SRC/go.mod")"
 if [[ -z "$GO_MIN" ]]; then
   echo "could not read the go directive from $SRC/go.mod" >&2
