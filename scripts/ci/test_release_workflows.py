@@ -595,18 +595,47 @@ class PrereleaseWorkflowTests(unittest.TestCase):
 class PrivateBetaPublishTests(unittest.TestCase):
     def setUp(self):
         self.wf = workflow("publish-discord-bridge-private-beta.yml")
+        self.stage = workflow("stage-discord-bridge-private-beta.yml")
         self.release = workflow("release-please.yml")
         self.publish = workflow("publish-images.yml")
         self.text = (ROOT / ".github/workflows/publish-discord-bridge-private-beta.yml").read_text()
 
     def test_manual_only_and_not_on_the_stable_path(self):
-        self.assertEqual(set(self.wf["on"]), {"workflow_dispatch"})
-        self.assertNotIn("push", self.wf["on"])
-        self.assertNotIn("workflow_call", self.wf["on"])
-        self.assertNotIn("pull_request_target", self.wf["on"])
+        for workflow_config in (self.stage, self.wf):
+            self.assertEqual(set(workflow_config["on"]), {"workflow_dispatch"})
         self.assertEqual(self.wf["env"]["SOURCE_PR"], "504")
-        for other in (self.release, self.publish):
-            self.assertNotIn("publish-discord-bridge-private-beta", yaml.dump(other))
+        for other in (self.release, self.publish, workflow("publish-prerelease.yml")):
+            for name in ("stage-discord-bridge-private-beta", "publish-discord-bridge-private-beta"):
+                self.assertNotIn(name, yaml.dump(other))
+
+    def test_manual_builder_uploads_only_ciphertext_without_privileged_credentials(self):
+        self.assertEqual(self.stage["permissions"], {})
+        self.assertEqual(set(self.stage["jobs"]), {"build"})
+        build = self.stage["jobs"]["build"]
+        self.assertIn("refs/heads/main", build["if"])
+        self.assertNotIn("environment", build)
+        self.assertTrue(all(permission == "read" for permission in build["permissions"].values()))
+        self.assertFalse({"packages", "attestations", "id-token"} & build["permissions"].keys())
+
+        stage_text = yaml.dump(self.stage)
+        self.assertEqual(set(re.findall(r"secrets\.([A-Z_]+)", stage_text)), {"GITHUB_TOKEN"})
+        self.assertNotIn("actions/cache", stage_text)
+        steps = build["steps"]
+        upload_index, = [i for i, step in enumerate(steps) if "upload-artifact@" in step.get("uses", "")]
+        self.assertEqual(upload_index, len(steps) - 1)
+        self.assertEqual(steps[upload_index]["with"], {
+            "name": "discord-bridge-private-beta",
+            "path": "${{ runner.temp }}/d1-public-artifact/handoff.age",
+            "if-no-files-found": "error",
+            "compression-level": "0",
+            "retention-days": "1",
+        })
+        commands = "\n".join(step.get("run", "") for step in steps[:upload_index])
+        self.assertIn('test "$GITHUB_RUN_ATTEMPT" = 1', commands)
+        self.assertIn('test "$GITHUB_WORKFLOW_SHA" = "$APPROVED_PUBLIC_WORKFLOW_SHA"', commands)
+        build_step, = [step for step in steps[:upload_index]
+                       if step.get("run") == "bash scripts/ci/stage-d1-encrypted-handoff.sh"]
+        self.assertNotIn("env", build_step)
 
     def test_public_jobs_separate_signing_and_protected_write(self):
         self.assertEqual(self.wf["permissions"], {})
@@ -623,14 +652,24 @@ class PrivateBetaPublishTests(unittest.TestCase):
         self.assertNotIn("id-token", publish["permissions"])
         self.assertNotIn("contents: write", self.text)
         self.assertEqual(self.wf["concurrency"]["group"], "ghcr-discord-bridge-private-beta")
+        self.assertNotIn("D1_STAGING_ACTIONS_READ", self.text)
+        self.assertEqual(self.text.count("${{ secrets.D1_HANDOFF_AGE_IDENTITY }}"), 2)
+        self.assertEqual({name for name, value in attest["permissions"].items() if value == "write"},
+                         {"id-token", "attestations"})
+        self.assertEqual({name for name, value in publish["permissions"].items() if value == "write"},
+                         {"packages"})
         for job in (attest, publish):
             self.assertIn("refs/heads/main", job["if"])
-            checkout = next(step for step in job["steps"] if "actions/checkout@" in step.get("uses", ""))
+            self.assertEqual(job["permissions"]["actions"], "read")
+            steps = job["steps"]
+            checkout = next(step for step in steps if "actions/checkout@" in step.get("uses", ""))
             self.assertEqual(checkout["with"]["ref"], "${{ github.workflow_sha }}")
             self.assertEqual(checkout["with"]["persist-credentials"], "false")
-            retrieval = [step for step in job["steps"] if "secrets.D1_STAGING_ACTIONS_READ" in str(step)]
-            self.assertEqual(len(retrieval), 1)
-            self.assertTrue(retrieval[0]["run"].endswith(" staging-metadata"))
+            retrieval, = [step for step in steps if step.get("run", "").endswith(" staging-metadata")]
+            decrypt, = [step for step in steps if step.get("run", "").endswith(" staged-bytes")]
+            self.assertEqual(retrieval["env"], {"GH_TOKEN": "${{ secrets.GITHUB_TOKEN }}"})
+            self.assertEqual(decrypt["env"], {"D1_HANDOFF_AGE_IDENTITY": "${{ secrets.D1_HANDOFF_AGE_IDENTITY }}"})
+            self.assertLess(steps.index(retrieval), steps.index(decrypt))
 
     def test_public_jobs_never_build_execute_or_upload_the_image(self):
         self.assertNotIn("upload-artifact", self.text)
@@ -658,11 +697,22 @@ class PrivateBetaPublishTests(unittest.TestCase):
         push = next(i for i, step in enumerate(steps) if step.get("id") == "push")
         self.assertLess(step_index(" approval"), step_index(" staging-metadata"))
         self.assertLess(step_index(" staging-metadata"), step_index(" staged-bytes"))
-        self.assertLess(step_index(" staged-bytes"), step_index(" attestation"))
+        self.assertEqual(self.wf["jobs"]["publish"]["env"]["APPROVED_SUBJECT_DIGEST"],
+                         "${{ needs.attest.outputs.subject_digest }}")
+        digest_check = step_index('test "$VERIFIED_SUBJECT_DIGEST" = "$APPROVED_SUBJECT_DIGEST"')
+        self.assertEqual(steps[digest_check]["env"]["VERIFIED_SUBJECT_DIGEST"],
+                         "${{ steps.publish_receipt.outputs.subject_digest }}")
+        self.assertLess(step_index(" staged-bytes"), digest_check)
+        self.assertLess(digest_check, step_index(" attestation"))
         self.assertLess(step_index(" attestation"), step_index(" local-image"))
         self.assertLess(step_index(" local-image"), login)
         self.assertIn("require-private", runs[push - 1])
-        self.assertIn('docker push "$IMAGE_NAME:private-beta-$APPROVED_COMMIT"', runs[push])
+        self.assertIn("verify_confidential_private_beta_handoff.py freshness", runs[push - 1])
+        push_command = 'docker push "$IMAGE_NAME:private-beta-$APPROVED_COMMIT"'
+        self.assertIn(push_command, runs[push])
+        self.assertLess(runs[push].index("verify_private_beta_source.py approval"), runs[push].index(push_command))
+        self.assertLess(runs[push].index("verify_confidential_private_beta_handoff.py window"),
+                        runs[push].index(push_command))
         self.assertLess(push, step_index(" published-image"))
         self.assertLess(step_index(" published-image"), step_index(" verify-privacy"))
         self.assertLess(step_index(" verify-privacy"), step_index(" publication-summary"))
