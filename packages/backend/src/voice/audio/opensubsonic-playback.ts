@@ -85,6 +85,19 @@ async function fetchReportedPath(cfg: OpenSubsonicConfig, trackId: string): Prom
   }
 }
 
+async function rememberReportedPath(
+  store: OpenSubsonicStore,
+  serverConfigId: number,
+  reference: string,
+  reported: string,
+): Promise<void> {
+  try {
+    await store.rememberPath(serverConfigId, reference, reported);
+  } catch {
+    // Caching the reported path is best-effort and must not abort playback.
+  }
+}
+
 async function resolveMountedFile(
   store: OpenSubsonicStore,
   cfg: OpenSubsonicConfig,
@@ -96,7 +109,7 @@ async function resolveMountedFile(
   let reported = await store.reportedPath(serverConfigId, reference);
   if (!reported) {
     reported = await fetchReportedPath(cfg, trackId);
-    if (reported) await store.rememberPath(serverConfigId, reference, reported);
+    if (reported) await rememberReportedPath(store, serverConfigId, reference, reported);
   }
   return resolveLocalFile(cfg.musicFolder, reported);
 }

@@ -78,4 +78,25 @@ describe('OpenSubsonic playback', () => {
       (err: Error) => err.message === MSG_UNREACHABLE && !err.message.includes('192.0.2.10'),
     );
   });
+
+  it('still resolves playback when caching the reported path fails', async () => {
+    const root = fs.mkdtempSync(path.join(os.tmpdir(), 'ts6-subsonic-cache-err-'));
+    fs.writeFileSync(path.join(root, 'song.mp3'), 'audio');
+    setOpenSubsonicFetchForTests(async () => new Response(JSON.stringify({
+      'subsonic-response': { status: 'ok', song: { id: 'track1', title: 'Song', path: 'song.mp3' } },
+    }), { status: 200 }));
+    try {
+      const resolved = await resolveSubsonicPlayback(store({
+        settings: async () => ({
+          enabled: true, url: 'http://192.0.2.10:4533', username: 'alice', password, musicFolder: root,
+        }),
+        reportedPath: async () => null,
+        rememberPath: async () => { throw new Error('SQLITE_BUSY'); },
+      }), 5, 'track1');
+      assert.equal(resolved?.remote, false);
+      assert.equal(resolved && !resolved.remote ? resolved.input : '', path.join(root, 'song.mp3'));
+    } finally {
+      fs.rmSync(root, { recursive: true, force: true });
+    }
+  });
 });
