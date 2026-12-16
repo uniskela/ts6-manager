@@ -105,6 +105,12 @@ func TestSourceModeDrivesPacingAndLooping(t *testing.T) {
 		t.Fatalf("local default = %s", got)
 	}
 
+	assertLiveSourceModeArgs(t, args)
+	assertVODAndFileSourceModeArgs(t, args)
+}
+
+func assertLiveSourceModeArgs(t *testing.T, args func(SourceRequest) string) {
+	t.Helper()
 	live := args(SourceRequest{Source: "https://x/opaque", Mode: modeLive, Loop: true, Volume: 40})
 	if !strings.Contains(live, "-re -i https://x/opaque") || strings.Contains(live, "stream_loop") {
 		t.Fatalf("live keeps -re by default and never loops: %s", live)
@@ -122,6 +128,10 @@ func TestSourceModeDrivesPacingAndLooping(t *testing.T) {
 	if a := args(SourceRequest{Source: "https://x/opaque", Mode: modeLive}); strings.Contains(a, "-re ") {
 		t.Fatalf("VIDEO_LIVE_PACING=source must drop -re for live: %s", a)
 	}
+}
+
+func assertVODAndFileSourceModeArgs(t *testing.T, args func(SourceRequest) string) {
+	t.Helper()
 	vod := args(SourceRequest{Source: "https://x/clip.mp4", Mode: modeVOD, Volume: 40})
 	if !strings.Contains(vod, "-re -i") {
 		t.Fatalf("vod must stay paced: %s", vod)
