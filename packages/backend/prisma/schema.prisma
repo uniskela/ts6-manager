@@ -77,6 +77,7 @@ model TsServerConfig {
   playlists     Playlist[]
   iptvPlaylists IptvPlaylist[]
   iptvChannelPicks IptvChannelPick[]
+  openSubsonic  OpenSubsonicSettings?
 }
 
 model BotFlow {
@@ -186,6 +187,8 @@ model Song {
   filePath        String
   source          String    @default("local")
   sourceUrl       String?
+  /// Path the OpenSubsonic server reported for this track. Used only to map a mounted music folder. Never a playback URL.
+  subsonicPath    String?
   fileSize        Int?
   serverConfigId  Int
   serverConfig    TsServerConfig @relation(fields: [serverConfigId], references: [id], onDelete: Cascade)
@@ -197,7 +200,7 @@ model Song {
 model Playlist {
   id                Int            @id @default(autoincrement())
   name              String
-  /// local = library uploads / local files only; stream = YouTube/URL tracks only.
+  /// local = library files, including OpenSubsonic tracks; stream = YouTube/URL tracks only.
   mode              String         @default("local")
   /// Listener remote visibility: hidden | browse | request. Default hidden.
   remoteAccess      String         @default("hidden")
@@ -220,6 +223,21 @@ model PlaylistSong {
   position   Int      @default(0)
 
   @@unique([playlistId, songId])
+}
+
+/// One Navidrome (OpenSubsonic) server per TeamSpeak connection. The password is encrypted.
+model OpenSubsonicSettings {
+  id             Int            @id @default(autoincrement())
+  serverConfigId Int            @unique
+  serverConfig   TsServerConfig @relation(fields: [serverConfigId], references: [id], onDelete: Cascade)
+  enabled        Boolean        @default(false)
+  url            String?
+  username       String?
+  /// AES-GCM ciphertext. Never returned to the client.
+  password       String?
+  /// Absolute path where this manager sees the server's music folder. Empty means stream over HTTP.
+  musicFolder    String?
+  updatedAt      DateTime       @updatedAt
 }
 
 model RadioStation {

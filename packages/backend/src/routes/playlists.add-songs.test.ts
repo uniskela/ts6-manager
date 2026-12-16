@@ -20,12 +20,13 @@ async function post(app: Express, path: string, body: unknown) {
   }
 }
 
-function fixture(existingSongIds: number[] = [], conflicts = 0) {
+function fixture(existingSongIds: number[] = [], conflicts = 0, mode: 'stream' | 'local' = 'stream') {
   const songs = [
     { id: 1, source: 'youtube' },
     { id: 2, source: 'youtube' },
     { id: 3, source: 'url' },
     { id: 4, source: 'local' },
+    { id: 5, source: 'subsonic' },
   ];
   const links = existingSongIds.map((songId, position) => ({ playlistId: 7, songId, position }));
   const app = express();
@@ -43,7 +44,7 @@ function fixture(existingSongIds: number[] = [], conflicts = 0) {
     },
     playlist: {
       findUnique: async ({ where }: any) =>
-        where.id === 7 ? { id: 7, mode: 'stream', youtubePlaylistId: null } : null,
+        where.id === 7 ? { id: 7, mode, youtubePlaylistId: null } : null,
     },
     song: {
       findMany: async ({ where }: any) => songs.filter((s) => where.id.in.includes(s.id)),
@@ -86,6 +87,13 @@ describe('POST /playlists/:id/songs', () => {
     const f = fixture([1]);
     const res = await post(f.app, '/playlists/7/songs', { songId: 1 });
     assert.deepEqual(res.body, { success: true, added: 0, alreadyInPlaylist: 1 });
+  });
+
+  it('adds an OpenSubsonic track to a local playlist', async () => {
+    const f = fixture([], 0, 'local');
+    const res = await post(f.app, '/playlists/7/songs', { songId: 5 });
+    assert.equal(res.status, 201);
+    assert.equal(res.body.added, 1);
   });
 
   it('rejects songs that do not match the playlist mode without adding any', async () => {

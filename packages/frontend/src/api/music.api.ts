@@ -265,3 +265,34 @@ export const playlistsApi = {
   removeSong: (id: number, songId: number) => api.delete(`/playlists/${id}/songs/${songId}`).then((r) => r.data),
   reorder: (id: number, songIds: number[]) => api.put(`/playlists/${id}/songs/reorder`, { songIds }).then((r) => r.data),
 };
+
+export interface OpenSubsonicSettings {
+  enabled: boolean;
+  url: string;
+  username: string;
+  hasPassword: boolean;
+  musicFolder: string;
+}
+
+export interface OpenSubsonicTrack {
+  id: string;
+  title: string;
+  artist: string | null;
+  album: string | null;
+  duration: number | null;
+}
+
+export const openSubsonicApi = {
+  settings: (configId: number): Promise<OpenSubsonicSettings> =>
+    api.get(`/servers/${configId}/opensubsonic/settings`).then((r) => r.data),
+  save: (configId: number, body: {
+    enabled: boolean; url: string; username: string; password: string; musicFolder: string;
+  }): Promise<OpenSubsonicSettings> =>
+    api.put(`/servers/${configId}/opensubsonic/settings`, body).then((r) => r.data),
+  test: (configId: number): Promise<{ ok: boolean; version: string; serverVersion: string | null; folderReadable: boolean | null }> =>
+    api.post(`/servers/${configId}/opensubsonic/test`).then((r) => r.data),
+  search: (configId: number, query: string): Promise<OpenSubsonicTrack[]> =>
+    api.post(`/servers/${configId}/opensubsonic/search`, { query }).then((r) => r.data),
+  add: (configId: number, id: string) =>
+    api.post(`/servers/${configId}/opensubsonic/tracks`, { id }).then((r) => r.data),
+};

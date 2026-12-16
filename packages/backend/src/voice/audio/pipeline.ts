@@ -106,16 +106,25 @@ export class AudioPipeline {
   async toPcmFileStream(
     input: string,
     startSeconds = 0,
+    options?: { direct?: boolean; localAllowlist?: LocalHostAllowlist },
   ): Promise<{ stdout: Readable; process: ChildProcess; kill: () => void }> {
     const remote = isRemoteInput(input);
     if (remote) {
-      const urlCheck = await validateUrl(input, { allowedProtocols: ['http:', 'https:'] });
+      const urlCheck = await validateUrl(input, {
+        allowedProtocols: ['http:', 'https:'],
+        localAllowlist: options?.direct ? options.localAllowlist : undefined,
+      });
       if (!urlCheck.valid) {
         throw new Error(`Stream URL blocked: ${urlCheck.error}`);
       }
     }
-    // A remote input is a URL yt-dlp resolved: ffmpeg reaches it through the media egress proxy.
-    const job = remote && mediaEgressEnabled() ? await acquireMediaEgress(input, FILE_STREAM_EGRESS_TTL_MS) : null;
+    // A resolved YouTube URL goes through the media egress proxy (ports 80 and 443).
+    // An OpenSubsonic URL is built from the saved server and opened directly, the
+    // way radio is: Navidrome's usual port is not 80 or 443, so the proxy cannot carry it.
+    // `direct` is set only for that saved origin.
+    const job = remote && !options?.direct && mediaEgressEnabled()
+      ? await acquireMediaEgress(input, FILE_STREAM_EGRESS_TTL_MS)
+      : null;
     // ffmpeg is found on PATH as before; the environment only replaces proxy variables.
     const ffmpeg = spawn("ffmpeg", buildPcmFileArgs(input, startSeconds), { // NOSONAR: same PATH lookup as the other ffmpeg spawns
       shell: false,

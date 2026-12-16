@@ -22,6 +22,7 @@ import { VideoQueueController, type VideoQueueItem, type VideoQueueSessionOption
 import { createVideoQueueStore } from './streaming/video-queue-store.js';
 import { AutomationController, type AutomationRuntimeState } from './automation-controller.js';
 import { readAutomationSettings } from './automation-settings.js';
+import { prismaSubsonicStore, resolveSubsonicPlayback } from './audio/opensubsonic-playback.js';
 import { saveBotVolume } from './bot-volume.js';
 
 type SavedVideoQueue = { items: VideoQueueItem[]; options: VideoQueueSessionOptions | null };
@@ -158,6 +159,8 @@ export class VoiceBotManager extends EventEmitter {
         ?? (() => loadYoutubeDirectStream(this.prisma)),
       loadRadioLocalHosts: config.loadRadioLocalHosts
         ?? (() => radioLocalHosts(this.prisma)),
+      resolveSubsonicTrack: config.resolveSubsonicTrack
+        ?? ((trackId) => resolveSubsonicPlayback(prismaSubsonicStore(this.prisma), config.serverConfigId, trackId)),
       videoSourceFinished: async (reason, detail) => videoQueue?.onSourceFinished(reason, detail) ?? false,
     });
 

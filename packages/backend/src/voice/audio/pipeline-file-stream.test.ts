@@ -4,6 +4,7 @@ import { EventEmitter } from 'node:events';
 import { syncBuiltinESMExports } from 'node:module';
 import { describe, it, mock } from 'node:test';
 import { setMediaEgressProxyForTests } from '../egress/media-egress.js';
+import { parseLocalHostAllowlist } from '../../utils/url-validator.js';
 import { AudioPipeline, buildPcmFileArgs } from './pipeline.js';
 
 describe('buildPcmFileArgs', () => {
@@ -67,6 +68,31 @@ describe('buildPcmFileArgs', () => {
       syncBuiltinESMExports();
       if (previous === undefined) delete process.env.MEDIA_EGRESS_PROXY; else process.env.MEDIA_EGRESS_PROXY = previous;
       setMediaEgressProxyForTests(undefined);
+    }
+  });
+
+  it('opens a saved Navidrome URL directly and still blocks that host without the exception', async () => {
+    const previous = process.env.MEDIA_EGRESS_PROXY;
+    delete process.env.MEDIA_EGRESS_PROXY;
+    const calls: Array<{ env: NodeJS.ProcessEnv | undefined }> = [];
+    const proc = Object.assign(new EventEmitter(), { stdout: new EventEmitter(), kill: () => true });
+    const spawn = mock.method(childProcess, 'spawn', (_command: string, _args: string[], options: { env?: NodeJS.ProcessEnv }) => {
+      calls.push({ env: options.env });
+      return proc;
+    });
+    syncBuiltinESMExports();
+    const url = 'http://192.168.1.20:4533/rest/download?id=track1&t=token';
+    const allowlist = parseLocalHostAllowlist(['192.168.1.20']).allowlist;
+    try {
+      await assert.rejects(() => new AudioPipeline().toPcmFileStream(url), /Stream URL blocked/);
+      await new AudioPipeline().toPcmFileStream(url, 0, { direct: true, localAllowlist: allowlist });
+      assert.equal(calls.length, 1);
+      assert.equal(calls[0].env?.http_proxy, process.env.http_proxy);
+    } finally {
+      proc.emit('close', 0);
+      spawn.mock.restore();
+      syncBuiltinESMExports();
+      if (previous === undefined) delete process.env.MEDIA_EGRESS_PROXY; else process.env.MEDIA_EGRESS_PROXY = previous;
     }
   });
 });

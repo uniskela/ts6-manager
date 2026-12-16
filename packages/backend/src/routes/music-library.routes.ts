@@ -298,6 +298,12 @@ const downloadStatusLimiter = rateLimit({
   message: { error: 'Too many download status requests, please try again shortly' },
 });
 
+/** The path a Navidrome server reported stays on the server. */
+function librarySong<T extends { subsonicPath?: string | null }>(song: T) {
+  const { subsonicPath: _reported, ...rest } = song;
+  return rest;
+}
+
 export const musicLibraryRoutes: Router = Router({ mergeParams: true });
 
 musicLibraryRoutes.use(requireRole('admin'));
@@ -311,7 +317,7 @@ musicLibraryRoutes.get('/songs', async (req: Request, res: Response, next) => {
       where: { serverConfigId: configId },
       orderBy: { createdAt: 'desc' },
     });
-    res.json(songs);
+    res.json(songs.map(librarySong));
   } catch (err) { next(err); }
 });
 
@@ -357,7 +363,7 @@ musicLibraryRoutes.get('/songs/search', async (req: Request, res: Response, next
       }),
     ]);
 
-    res.json({ total, page, pageSize, songs });
+    res.json({ total, page, pageSize, songs: songs.map(librarySong) });
   } catch (err) { next(err); }
 });
 
