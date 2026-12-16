@@ -109,8 +109,11 @@ func TestSourceModeDrivesPacingAndLooping(t *testing.T) {
 	if !strings.Contains(live, "-re -i https://x/opaque") || strings.Contains(live, "stream_loop") {
 		t.Fatalf("live keeps -re by default and never loops: %s", live)
 	}
-	if !strings.Contains(live, "+genpts+igndts+discardcorrupt") {
-		t.Fatalf("live must ignore broken DTS: %s", live)
+	if !strings.Contains(live, "-fflags +genpts+discardcorrupt") {
+		t.Fatalf("live must keep +genpts+discardcorrupt: %s", live)
+	}
+	if strings.Contains(live, "igndts") {
+		t.Fatalf("live must not pass igndts (breaks FFmpeg discontinuity rebasing): %s", live)
 	}
 	if !strings.Contains(live, "aresample=async=1000:first_pts=0,volume=0.40") {
 		t.Fatalf("live audio must compensate timestamps then apply volume: %s", live)

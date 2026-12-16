@@ -1,10 +1,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
+	"encoding/binary"
 	"fmt"
 	"net"
 	"net/http"
+	"net/http/httptest"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -401,4 +404,252 @@ func TestFFmpegProgressFeedsHealth(t *testing.T) {
 		t.Skipf("host encoded 1080p60 VP8 best-quality in realtime (%.2fx); cannot demonstrate a slow encode here", snap.Speed)
 	}
 	t.Logf("slow encode observed: speed=%.2fx fps=%.1f frames=%d", snap.Speed, snap.FPS, snap.Frames)
+}
+
+// TestFFmpegLiveHLSDiscontinuityDoesNotFreeze reproduces a stitched pre-roll
+// ad (1080p30 starting at PTS 0) followed by #EXT-X-DISCONTINUITY and live
+// content (720p60 with a +30 minute PTS jump in tfdt), matching Twitch's CMAF
+// HLS stream. Video and audio RTP must continue past the boundary without
+// freezing or jumping 30 minutes ahead.
+func TestFFmpegLiveHLSDiscontinuityDoesNotFreeze(t *testing.T) {
+	if os.Getenv("SIDECAR_FFMPEG_IT") != "1" {
+		t.Skip("set SIDECAR_FFMPEG_IT=1 to run against a real ffmpeg")
+	}
+	t.Setenv("FFMPEG_EXTRA_INPUT_ARGS", "")
+	t.Setenv("FFMPEG_EXTRA_OUTPUT_ARGS", "")
+	t.Setenv("VIDEO_LIVE_PACING", "re")
+
+	dir := t.TempDir()
+	// 2s 1080p30 ad starting at 0s, then 4s 720p60 live segments shifted +1800s.
+	for _, cmdArgs := range [][]string{
+		{
+			"-hide_banner", "-v", "error", "-y",
+			"-f", "lavfi", "-i", "testsrc2=s=1920x1080:r=30:d=2",
+			"-f", "lavfi", "-i", "sine=f=440:d=2",
+			"-c:v", "libx264", "-profile:v", "main", "-g", "30", "-x264-params", "repeat-headers=1",
+			"-c:a", "aac", "-ar", "48000",
+			"-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
+			"-hls_segment_type", "fmp4",
+			"-hls_fmp4_init_filename", "ad_init.mp4",
+			"-hls_segment_filename", filepath.Join(dir, "ad%d.m4s"),
+			filepath.Join(dir, "ad.m3u8"),
+		},
+		{
+			"-hide_banner", "-v", "error", "-y",
+			"-f", "lavfi", "-i", "testsrc2=s=1280x720:r=60:d=4",
+			"-f", "lavfi", "-i", "sine=f=880:d=4",
+			"-c:v", "libx264", "-profile:v", "main", "-g", "60", "-x264-params", "repeat-headers=1",
+			"-c:a", "aac", "-ar", "48000",
+			"-f", "hls", "-hls_time", "2", "-hls_list_size", "0",
+			"-hls_segment_type", "fmp4",
+			"-hls_fmp4_init_filename", "live_init.mp4",
+			"-hls_segment_filename", filepath.Join(dir, "live%d.m4s"),
+			filepath.Join(dir, "live.m3u8"),
+		},
+	} {
+		cmd := exec.Command(getFfmpegPath(), cmdArgs...)
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("generate fMP4 HLS fixture: %v: %s", err, out)
+		}
+	}
+
+	scales := mp4TrackTimescales(t, filepath.Join(dir, "live_init.mp4"))
+	if len(scales) < 2 {
+		t.Fatalf("expected video and audio timescales in live_init.mp4, got %v", scales)
+	}
+	const jumpSecs = 1800
+	for _, seg := range []string{"live0.m4s", "live1.m4s"} {
+		shiftFMP4TFDT(t, filepath.Join(dir, seg), []uint64{jumpSecs * uint64(scales[0]), jumpSecs * uint64(scales[1])})
+	}
+
+	playlist := strings.Join([]string{
+		"#EXTM3U",
+		"#EXT-X-VERSION:7",
+		"#EXT-X-TARGETDURATION:2",
+		"#EXT-X-MEDIA-SEQUENCE:0",
+		`#EXT-X-MAP:URI="ad_init.mp4"`,
+		"#EXTINF:2.000000,",
+		"ad0.m4s",
+		"#EXT-X-DISCONTINUITY",
+		`#EXT-X-MAP:URI="live_init.mp4"`,
+		"#EXTINF:2.000000,",
+		"live0.m4s",
+		"#EXTINF:2.000000,",
+		"live1.m4s",
+		"#EXT-X-ENDLIST",
+		"",
+	}, "\n")
+	if err := os.WriteFile(filepath.Join(dir, "stitched.m3u8"), []byte(playlist), 0o600); err != nil {
+		t.Fatal(err)
+	}
+
+	srv := httptest.NewServer(http.FileServer(http.Dir(dir)))
+	defer srv.Close()
+
+	vConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer vConn.Close()
+	aConn, err := net.ListenUDP("udp4", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer aConn.Close()
+	_ = vConn.SetReadBuffer(4 * 1024 * 1024)
+	_ = aConn.SetReadBuffer(1 * 1024 * 1024)
+
+	s := NewSidecar()
+	s.videoPort = vConn.LocalAddr().(*net.UDPAddr).Port
+	s.audioPort = aConn.LocalAddr().(*net.UDPAddr).Port
+	spec, _ := lookupEncoder("vp8")
+	args := s.buildFFmpegArgs(SourceRequest{
+		Source:    srv.URL + "/stitched.m3u8",
+		Mode:      modeLive,
+		Width:     1280,
+		Height:    720,
+		Framerate: 30,
+		Bitrate:   "800k",
+		Volume:    100,
+	}, spec, false)
+
+	var wg sync.WaitGroup
+	var vFrames, aFrames int
+	var vFirstTS, vLastTS uint32
+	done := make(chan struct{})
+	readTrack := func(conn *net.UDPConn, count *int, firstTS, lastTS *uint32) {
+		defer wg.Done()
+		buf := make([]byte, 2048)
+		var prev uint32
+		hasPrev := false
+		for {
+			select {
+			case <-done:
+				return
+			default:
+			}
+			_ = conn.SetReadDeadline(time.Now().Add(200 * time.Millisecond))
+			n, err := conn.Read(buf)
+			if err != nil {
+				continue
+			}
+			var pkt rtp.Packet
+			if pkt.Unmarshal(buf[:n]) != nil {
+				continue
+			}
+			if !hasPrev || pkt.Timestamp != prev {
+				if !hasPrev && firstTS != nil {
+					*firstTS = pkt.Timestamp
+				}
+				if lastTS != nil {
+					*lastTS = pkt.Timestamp
+				}
+				prev = pkt.Timestamp
+				hasPrev = true
+				*count++
+			}
+		}
+	}
+	wg.Add(2)
+	go readTrack(vConn, &vFrames, &vFirstTS, &vLastTS)
+	go readTrack(aConn, &aFrames, nil, nil)
+
+	ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, getFfmpegPath(), append([]string{"-hide_banner", "-nostdin"}, args...)...)
+	out := &tailBuffer{}
+	cmd.Stderr = out
+	runErr := cmd.Run()
+	close(done)
+	wg.Wait()
+	if runErr != nil {
+		t.Fatalf("ffmpeg exited with %v: %s", runErr, out.summary())
+	}
+
+	// 2s ad + 4s live = 6s @ 30fps (~180 frames). Before the fix, video froze
+	// at the 2s ad boundary (~60 frames) or blew up with duplicate frames.
+	if vFrames < 140 {
+		t.Fatalf("video froze after discontinuity: got %d frames (want >= 140); ffmpeg: %s", vFrames, out.summary())
+	}
+	vSpan := time.Duration(int64(int32(vLastTS-vFirstTS))) * time.Second / 90000
+	if vSpan < 4*time.Second || vSpan > 10*time.Second {
+		t.Fatalf("unexpected video RTP span %v across 6s stitched stream (frames=%d)", vSpan, vFrames)
+	}
+	if aFrames < 220 {
+		t.Fatalf("audio stalled after discontinuity: got %d Opus frames (want >= 220)", aFrames)
+	}
+	t.Logf("stitched HLS OK: video=%d frames (%v span), audio=%d frames", vFrames, vSpan, aFrames)
+}
+
+func mp4TrackTimescales(t *testing.T, initPath string) []uint32 {
+	t.Helper()
+	data, err := os.ReadFile(initPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var scales []uint32
+	for off := 0; ; {
+		idx := bytes.Index(data[off:], []byte("mdhd"))
+		if idx < 0 {
+			break
+		}
+		p := off + idx + 4
+		if p+24 > len(data) {
+			break
+		}
+		ver := data[p]
+		if ver == 0 {
+			scales = append(scales, binary.BigEndian.Uint32(data[p+12:p+16]))
+		} else if p+28 <= len(data) {
+			scales = append(scales, binary.BigEndian.Uint32(data[p+20:p+24]))
+		}
+		off = p
+	}
+	return scales
+}
+
+func shiftFMP4TFDT(t *testing.T, segPath string, addPerTrack []uint64) {
+	t.Helper()
+	data, err := os.ReadFile(segPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	trafIdx := 0
+	var walk func(start, end int)
+	walk = func(start, end int) {
+		for p := start; p+8 <= end; {
+			size := int(binary.BigEndian.Uint32(data[p : p+4]))
+			if size == 0 {
+				size = end - p
+			}
+			if size < 8 || p+size > end {
+				break
+			}
+			box := string(data[p+4 : p+8])
+			switch box {
+			case "moof":
+				walk(p+8, p+size)
+			case "traf":
+				walk(p+8, p+size)
+				trafIdx++
+			case "tfdt":
+				if trafIdx < len(addPerTrack) && p+16 <= p+size {
+					ver := data[p+8]
+					delta := addPerTrack[trafIdx]
+					if ver == 1 && p+20 <= p+size {
+						cur := binary.BigEndian.Uint64(data[p+12 : p+20])
+						binary.BigEndian.PutUint64(data[p+12:p+20], cur+delta)
+					} else if ver == 0 {
+						cur := binary.BigEndian.Uint32(data[p+12 : p+16])
+						binary.BigEndian.PutUint32(data[p+12:p+16], cur+uint32(delta))
+					}
+				}
+			}
+			p += size
+		}
+	}
+	walk(0, len(data))
+	if err := os.WriteFile(segPath, data, 0o600); err != nil {
+		t.Fatal(err)
+	}
 }
