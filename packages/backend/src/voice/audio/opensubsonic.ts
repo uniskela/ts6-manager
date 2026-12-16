@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { subsonicSalt, subsonicToken } from './subsonic-token.js';
 
 /**
  * OpenSubsonic client for Navidrome: ping, search, track details and a stream URL.
@@ -117,9 +117,8 @@ export function normalizeBaseUrl(raw: string): string {
   return `${url.origin}${path}`;
 }
 
-export function buildAuthParams(username: string, password: string, salt = randomBytes(8).toString('hex')): URLSearchParams {
-  // OpenSubsonic defines this token as MD5(password + salt). The password is stored with AES-GCM, not this hash.
-  const token = createHash('md5').update(password + salt).digest('hex'); // lgtm[js/insufficient-password-hash] NOSONAR: protocol token, not a stored password hash
+export function buildAuthParams(username: string, password: string, salt = subsonicSalt()): URLSearchParams {
+  const token = subsonicToken(password, salt);
   return new URLSearchParams({ u: username, t: token, s: salt, v: API_VERSION, c: CLIENT_NAME, f: 'json' });
 }
 

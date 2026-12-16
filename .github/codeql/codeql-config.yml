@@ -1,1 +1,6 @@
 name: ts6-manager
+# The OpenSubsonic token is defined as MD5(password + salt). CodeQL reports that
+# digest as password storage, and a line comment does not cover the finding.
+# The password itself is stored with AES-GCM. Keep this file limited to that token.
+paths-ignore:
+  - packages/backend/src/voice/audio/subsonic-token.ts
