@@ -142,7 +142,7 @@ export interface SongInfo {
   artist: string | null;
   duration: number | null;
   filePath: string;
-  source: 'local' | 'youtube' | 'url';
+  source: 'local' | 'youtube' | 'url' | 'subsonic';
   sourceUrl: string | null;
   fileSize: number | null;
   serverConfigId: number;

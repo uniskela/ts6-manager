@@ -50,6 +50,7 @@ import type { MusicBotSummary, SongInfo, YouTubeSearchResult } from '@ts6/common
 import { settingsApi } from '@/api/settings.api';
 import { formatTime, UrlLoadInfo, youtubeInfoErrorMessage, urlInfoPlaylistLabel, urlItemSelectKey, allUrlItemKeys, selectedUrlItems, importJobProgressLabel, importJobCompleteMessage, importCapHint } from './shared';
 import { ImportQueueOptions } from './ImportQueueOptions';
+import { OpenSubsonicPanel } from './OpenSubsonicPanel';
 
 
 // ─── Library Tab ─────────────────────────────────────────────────────────────
@@ -287,6 +288,8 @@ export function LibraryTab() {
         </Button>
       </div>
 
+      {configId && <OpenSubsonicPanel key={configId} configId={configId} />}
+
       {/* YouTube URL / Playlist Paste */}
       <Card className="border-dashed">
         <CardContent className="p-3 space-y-3">
@@ -516,7 +519,7 @@ export function LibraryTab() {
 
       {/* Song List */}
       {isLoading ? <PageLoader /> : filtered.length === 0 ? (
-        <EmptyState icon={Music} title="No songs yet" description="Upload audio files or download from YouTube to build your library." />
+        <EmptyState icon={Music} title="No songs yet" description="Upload audio files, download from YouTube, or add tracks from Navidrome." />
       ) : (
         <div className="max-w-full overflow-x-auto rounded-lg border">
           <div className="grid min-w-[38rem] grid-cols-[minmax(0,1fr)_auto_auto_auto_auto] gap-2 bg-muted/50 px-3 py-2 text-[10px] font-medium uppercase tracking-wider text-muted-foreground">
@@ -535,7 +538,7 @@ export function LibraryTab() {
                 </div>
                 <span className="text-xs text-muted-foreground w-20 text-right">{formatTime(song.duration)}</span>
                 <span className="w-16 flex justify-center">
-                  <Badge variant="outline" className="text-[9px] gap-1">{sourceIcon(song.source)} {song.source}</Badge>
+                  <Badge variant="outline" className="text-[9px] gap-1">{sourceIcon(song.source)} {song.source === 'subsonic' ? 'Navidrome' : song.source}</Badge>
                 </span>
                 <span className="text-xs text-muted-foreground w-16 text-right">{song.fileSize ? formatBytes(song.fileSize) : '-'}</span>
                 <div className="w-16 flex justify-end">

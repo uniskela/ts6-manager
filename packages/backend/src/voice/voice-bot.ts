@@ -6,6 +6,9 @@ import fs from 'fs';
 import type { Readable } from 'stream';
 import { Ts3Client, type Ts3ClientOptions, generateIdentity, type IdentityData, buildCommand, buildSendTextCommands, isConnectionRefusal } from './tslib/index.js';
 import { AudioPipeline, FRAME_MS, BYTES_PER_FRAME, isRemoteInput } from './audio/pipeline.js';
+import type { LocalHostAllowlist } from '../utils/url-validator.js';
+import { isSubsonicReference, MSG_NO_AUDIO, MSG_NOT_CONFIGURED, subsonicTrackId } from './audio/opensubsonic.js';
+import type { SubsonicPlayback } from './audio/opensubsonic-playback.js';
 import { PlayQueue, type QueueItem } from './playlist/queue.js';
 import { createQueueChangeHook } from './queue-change-hook.js';
 import type { AutomationController } from './automation-controller.js';
@@ -107,6 +110,11 @@ export interface VoiceBotConfig {
    */
   loadRadioLocalHosts?: () => Promise<readonly string[]>;
   /**
+   * How to read an OpenSubsonic track for this bot's server. Null when
+   * Navidrome is off. The URL it returns is not logged.
+   */
+  resolveSubsonicTrack?: (trackId: string) => Promise<SubsonicPlayback | null>;
+  /**
    * Asked when a video source finishes on its own (end of a clip, encoder
    * exit). Resolving `true` means the caller took over, for example by
    * switching to the next queued video, and the stream must stay up.
@@ -174,6 +182,8 @@ export class VoiceBot extends EventEmitter {
   // Local files (and resolved YouTube audio URLs) are decoded incrementally
   // through ffmpeg instead of buffering the entire PCM track in memory.
   private fileInput = '';
+  /** Allowlist for the saved Navidrome host while a streamed track is open. */
+  private subsonicAllowlist?: LocalHostAllowlist;
   /**
    * Replaced by every stopPlayback() (stop, clear, a new play). Async starts
    * (URL resolution, downloads, ffmpeg spawn) compare it after each await so a
@@ -940,6 +950,17 @@ export class VoiceBot extends EventEmitter {
     this.updateNowPlayingNickname(item.title);
 
     try {
+      if (isSubsonicReference(item.filePath)) {
+        const resolved = await this.config.resolveSubsonicTrack?.(subsonicTrackId(item.filePath));
+        if (!current()) return replaced;
+        if (!resolved) throw new Error(MSG_NOT_CONFIGURED);
+        this.subsonicAllowlist = resolved.remote ? resolved.localAllowlist : undefined;
+        if (await this.startFileStream(resolved.input, 0, resolved.remote ? () => this.failSubsonicOpen() : undefined)) {
+          this.startAutoStopTimer();
+        }
+        return replaced;
+      }
+
       if (
         !item.filePath
         && item.sourceUrl
@@ -993,7 +1014,11 @@ export class VoiceBot extends EventEmitter {
   ): Promise<boolean> {
     const owner = this.playbackOwner;
     const remote = isRemoteInput(input);
-    const stream = await this.pipeline.toPcmFileStream(input, startSeconds).catch((error: unknown) => {
+    const stream = await this.pipeline.toPcmFileStream(
+      input,
+      startSeconds,
+      remote && this.subsonicAllowlist ? { direct: true, localAllowlist: this.subsonicAllowlist } : undefined,
+    ).catch((error: unknown) => {
       if (remote) throw new Error('Stream URL blocked or unavailable.');
       throw error;
     });
@@ -1489,10 +1514,13 @@ export class VoiceBot extends EventEmitter {
     // fallback for those; restore a clean connected state instead.
     let opened: boolean;
     try {
+      const subsonicRemote = isSubsonicReference(item.filePath) && isRemoteInput(input);
       opened = await this.startFileStream(
         input,
         target,
-        isRemoteInput(input) ? () => this.playDownloadFallback(item, target) : undefined,
+        subsonicRemote
+          ? () => this.failSubsonicOpen()
+          : isRemoteInput(input) ? () => this.playDownloadFallback(item, target) : undefined,
       );
     } catch (err) {
       if (owner !== this.playbackOwner) return;
@@ -1749,10 +1777,24 @@ export class VoiceBot extends EventEmitter {
     }
   }
 
+  /** A streamed Navidrome track produced no audio. The message names no URL or credential. */
+  private failSubsonicOpen(): void {
+    if (this.recoverAutomatedFailure()) {
+      this.emit('error', new Error(MSG_NO_AUDIO));
+      return;
+    }
+    this.endMusicSession('source_unreachable', MSG_NO_AUDIO);
+    this._status = 'connected';
+    this._nowPlaying = null;
+    this.emit('statusChange', this._status);
+    this.emit('error', new Error(MSG_NO_AUDIO));
+  }
+
   private stopPlayback(): void {
     this.clearTimer();
     this._fileStreamActive = false;
     this.fileInput = '';
+    this.subsonicAllowlist = undefined;
     this.playbackOwner = {};
     this.fileStdout = null;
     this.fileFramesSent = 0;
