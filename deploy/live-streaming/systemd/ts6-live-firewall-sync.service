@@ -1,0 +1,17 @@
+[Unit]
+Description=TS6 Live Streaming Firewall Synchronization
+After=docker.service ufw.service nftables.service
+Wants=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/ts6-live/infrastructure.env
+ExecStartPre=/usr/local/sbin/ts6-live-firewall-gate load
+ExecStart=/usr/local/sbin/ts6-live-firewall-sync
+ExecStopPost=/usr/local/sbin/ts6-live-firewall clear
+Restart=on-failure
+RestartSec=2
+TimeoutStopSec=10
+
+[Install]
+WantedBy=multi-user.target

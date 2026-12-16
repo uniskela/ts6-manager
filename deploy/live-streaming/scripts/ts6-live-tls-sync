@@ -1,0 +1,91 @@
+#!/usr/bin/env bash
+set -euo pipefail
+umask 077
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+G=ts6-live-ingest-guard.service
+P=ts6-live-rtmps.service
+M="${TS6_LIVE_INGEST_CONTAINER:-ts6-live-ingest}"
+DOMAIN="${TS6_LIVE_DOMAIN:?Configure TS6_LIVE_DOMAIN}"
+L=/etc/letsencrypt/live/$DOMAIN
+exec 9>/run/lock/ts6-live-tls-sync.lock
+flock -w 15 9
+get_mount() {
+  docker inspect --format "{{range .Mounts}}{{if eq .Destination \"$1\"}}{{if and (eq .Type \"bind\") (not .RW)}}{{.Source}}{{end}}{{end}}{{end}}" "$M"
+}
+CRT=$(get_mount /secure/server.crt)
+KEY=$(get_mount /secure/server.key)
+[[ "$CRT" == "${TS6_LIVE_TLS_DIR:?Configure TS6_LIVE_TLS_DIR}/server.crt" && "$KEY" == "${TS6_LIVE_TLS_DIR}/server.key" ]]
+[[ -f "$CRT" && ! -L "$CRT" && -f "$KEY" && ! -L "$KEY" ]]
+[[ $(docker inspect -f '{{.HostConfig.RestartPolicy.Name}}' "$M") == no ]]
+[[ $(docker inspect -f '{{len .HostConfig.PortBindings}}' "$M") == 0 ]]
+grep -q TS6_LIVE_RECOVERY /usr/local/sbin/ts6-live-ingest-guard
+T=$(mktemp -d /run/ts6-live-tls.XXXXXX)
+resume=0
+restore=0
+cleanup() {
+  rc=$?
+  trap - EXIT
+  if (( restore )); then
+    echo '[TLS] Copy failed: restoring old pair while ingest is stopped.' >&2
+    if [[ $(docker inspect -f '{{.State.Running}}' "$M" 2>/dev/null) == false ]] && cp --preserve=mode,ownership "$T/old.crt" "$CRT" && cp --preserve=mode,ownership "$T/old.key" "$KEY"; then
+      :
+    else
+      echo '[TLS] Restore failed. Guard remains stopped; manual intervention required.' >&2
+      resume=0
+      # Do not destroy the protected originals if recovery failed.
+      echo "Protected recovery files: $T" >&2
+      exit 1
+    fi
+  fi
+  if (( resume )); then
+    systemctl start "$G" || rc=1
+  fi
+  rm -rf "$T"
+  exit "$rc"
+}
+trap cleanup EXIT
+cp -L "$L/fullchain.pem" "$T/new.crt"
+cp -L "$L/privkey.pem" "$T/new.key"
+cp -L "$L/chain.pem" "$T/chain.pem"
+openssl x509 -in "$T/new.crt" -checkend 86400 -noout >/dev/null
+openssl verify -purpose sslserver -verify_hostname "$DOMAIN" -CAfile /etc/ssl/certs/ca-certificates.crt -untrusted "$T/chain.pem" "$T/new.crt" >/dev/null
+openssl x509 -in "$T/new.crt" -pubkey -noout > "$T/cert.pub"
+openssl pkey -in "$T/new.key" -pubout > "$T/key.pub"
+cmp -s "$T/cert.pub" "$T/key.pub" || { echo '[TLS] Key mismatch; refusing update.' >&2; exit 1; }
+if cmp -s "$T/new.crt" "$CRT" && cmp -s "$T/new.key" "$KEY"; then
+  echo '[TLS] Certificate copies current; no restart required.'
+  exit 0
+fi
+# Respect maintenance: do not activate a guard deliberately stopped by admin.
+systemctl is-active --quiet "$G" || { echo '[TLS] Guard inactive; defer until next timer.' >&2; exit 1; }
+cp --preserve=mode,ownership "$CRT" "$T/old.crt"
+cp --preserve=mode,ownership "$KEY" "$T/old.key"
+resume=1
+systemctl stop "$G"
+# BindsTo and ExecStopPost shut down ingress; check before touching files.
+systemctl stop "$P"
+[[ $(docker inspect -f '{{.State.Running}}' "$M") == false ]]
+[[ -z $(ss -H -ltn 'sport = :1936') ]]
+restore=1
+# Write to the existing bind-mounted files; retain owner and mode.
+cat "$T/new.crt" > "$CRT"
+cat "$T/new.key" > "$KEY"
+cmp -s "$T/new.crt" "$CRT"
+cmp -s "$T/new.key" "$KEY"
+restore=0
+systemctl start "$G"
+resume=0
+expected=$(openssl x509 -in "$T/new.crt" -noout -fingerprint -sha256)
+for ((i=0;i<60;i++)); do
+  if systemctl is-active --quiet "$P" && timeout 4 openssl s_client -connect 127.0.0.1:1936 -servername "$DOMAIN" -verify_hostname "$DOMAIN" -verify_return_error -CAfile /etc/ssl/certs/ca-certificates.crt </dev/null > "$T/live.pem" 2>/dev/null; then
+    actual=$(openssl x509 -in "$T/live.pem" -noout -fingerprint -sha256) || actual=''
+    if [[ "$actual" == "$expected" ]]; then
+      echo '[TLS] New certificate verified on RTMPS:1936.'
+      openssl x509 -in "$T/new.crt" -noout -enddate
+      exit 0
+    fi
+  fi
+  sleep 1
+done
+echo '[TLS] Copies updated, but live TLS verification not confirmed. Inspect guard and proxy journals. Guard remains in control.' >&2
+exit 1

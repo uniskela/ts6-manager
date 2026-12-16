@@ -6,3 +6,21 @@
 .git/
 .claude/
 .vscode/
+
+# Live streaming and local review artifacts
+.review-cache/
+.review-build/
+.gitleaks.toml
+**/.env.*
+**/*.key
+**/*.pem
+**/*.pfx
+**/*.p12
+**/*.crt
+**/*.db-wal
+**/*.db-shm
+**/bin/
+**/obj/
+**/payload.zip
+clients/windows-live/
+deploy/live-streaming/

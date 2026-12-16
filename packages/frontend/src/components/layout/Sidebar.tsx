@@ -1,3 +1,4 @@
+import { Film as LocalMediaIcon } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { NavLink, useLocation } from 'react-router-dom';
 import {
@@ -93,6 +94,7 @@ const navSections: NavSection[] = [
       { to: '/bots', icon: Bot, label: 'Bot Flows', adminOnly: true },
       { to: '/media-bots', icon: Library, label: 'Media Library', adminOnly: true },
       { to: '/iptv', icon: Tv, label: 'IPTV', adminOnly: true },
+      { to: '/local-media', icon: LocalMediaIcon, label: 'Filme & Serien', adminOnly: true },
     ],
   },
 ];

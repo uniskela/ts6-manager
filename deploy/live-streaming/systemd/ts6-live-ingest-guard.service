@@ -1,0 +1,16 @@
+[Unit]
+Description=TS6 Live Streaming Ingest Guard
+Requires=docker.service
+After=docker.service
+
+[Service]
+Type=simple
+EnvironmentFile=/etc/ts6-live/infrastructure.env
+ExecStart=/usr/local/sbin/ts6-live-ingest-guard
+ExecStopPost=-/usr/bin/timeout 15s /usr/bin/docker stop -t 2 ${TS6_LIVE_INGEST_CONTAINER}
+Restart=always
+RestartSec=2
+TimeoutStopSec=20
+
+[Install]
+WantedBy=multi-user.target

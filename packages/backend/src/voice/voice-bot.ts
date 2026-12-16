@@ -3,6 +3,8 @@ import { applyBotAvatar } from './bot-avatar.js';
 import { fitAvatarForTeamSpeak } from './bot-avatar-fit.js';
 import { readBotAvatar, type BotAvatarMode } from '../utils/bot-avatar-storage.js';
 import fs from 'fs';
+import { MEDIA_PREFIX, resolveMediaSource } from './watch/media-source.js';
+import { prepareLocalFile } from './watch/local-readiness.js';
 import type { Readable } from 'stream';
 import { Ts3Client, type Ts3ClientOptions, generateIdentity, type IdentityData, buildCommand, buildSendTextCommands, isConnectionRefusal } from './tslib/index.js';
 import { AudioPipeline, FRAME_MS, BYTES_PER_FRAME, isRemoteInput } from './audio/pipeline.js';
@@ -269,6 +271,9 @@ export class VoiceBot extends EventEmitter {
   private _videoSourceDurationSec: number | null = null;
   private _adaptiveResumeWarned = false;
   private _videoStarting = false;
+
+  // TS6_GHOST_STREAM_V2
+  private _streamRegistrationUncertain = false;
   /** Set while startVideoStreamClaimed awaits TeamSpeak; used to abort that wait. */
   private _videoStartReject: ((err: Error) => void) | null = null;
   /** Sticky error when prepare/setupstream is aborted (sidecar exit, etc.). */
@@ -284,6 +289,32 @@ export class VoiceBot extends EventEmitter {
   private _lastMusicStop: MediaStopInfo | null = null;
   private _videoStartedAt: number | null = null;
   private _viewers: Map<number, VideoViewerInfo> = new Map();
+  // TS6_LOCAL_READINESS_V2
+  private localReadinessAbort: AbortController | null = null;
+
+  // TS6_LOCAL_READINESS_V3
+  get videoStartPending(): boolean {
+    return this._videoStarting;
+  }
+
+  private async prepareLocalVideo(source: string): Promise<void> {
+    if (!source.startsWith(MEDIA_PREFIX)) return;
+
+    const controller = new AbortController();
+    this.localReadinessAbort = controller;
+
+    try {
+      await prepareLocalFile(source, controller.signal);
+      if (controller.signal.aborted) {
+        throw new Error('Local media preparation cancelled');
+      }
+    } finally {
+      if (this.localReadinessAbort === controller) {
+        this.localReadinessAbort = null;
+      }
+    }
+  }
+
   private _videoTempFile: string | null = null;
   private _videoEndTimer: ReturnType<typeof setTimeout> | null = null;
   private _videoDurationSec: number | null = null;
@@ -325,6 +356,10 @@ export class VoiceBot extends EventEmitter {
     });
 
     this.client.on('disconnected', () => {
+      this.localReadinessAbort?.abort();
+      if (this._videoStarting && !this._videoStreaming) {
+        this.abortPendingVideoStart(new Error('Disconnected during video preparation'));
+      }
       this.automation?.disconnected();
       this.connectionEpoch++;
       if (this.musicActive) this.endMusicSession('server_disconnect', 'Disconnected from TeamSpeak');
@@ -656,6 +691,7 @@ export class VoiceBot extends EventEmitter {
     if (!this._videoStarting || this._videoStreaming) return;
     if (this._videoStartAbortError) return;
     this._videoStartAbortError = err;
+    this.localReadinessAbort?.abort();
     this.clearVideoEndTimer();
     this._videoDurationSec = null;
     this._videoSource = null;
@@ -674,18 +710,37 @@ export class VoiceBot extends EventEmitter {
    * left to show — but the sidecar cannot notify us. Schedule stop from the
    * probed duration (+ slack) instead.
    */
+  // TS6_PLAYBACK_END_TIMER_V12
   private scheduleVideoEndStop(durationSec: number): void {
     this.clearVideoEndTimer();
+
+    const configured = Number(process.env.FILE_PLAYOUT_BUFFER_MS ?? '0');
+    const bufferMs = this._videoSourceMode === 'file' && Number.isFinite(configured)
+      ? Math.min(5000, Math.max(0, Math.trunc(configured)))
+      : 0;
+
+    const extraSlackSec = bufferMs > 0
+      ? bufferMs / 1000 + 1
+      : 0;
     this._videoEndTimer = setTimeout(() => {
       this._videoEndTimer = null;
       console.log(`[VoiceBot ${this.config.id}] Video ended, auto-stopping`);
       this.handleVideoSourceFinished('source_ended', 'Video reached its end').catch((err) => this.emit('error', err));
-    }, (durationSec + 2) * 1000);
+    }, (durationSec + 2 + extraSlackSec) * 1000);
   }
 
   /** A source finished on its own: let the hook take over, otherwise stop as usual. */
   private async handleVideoSourceFinished(reason: MediaStopReason, detail: string | null): Promise<void> {
     if (!this._videoStreaming || this._videoStopping) return;
+
+    // TS6_LIVE_CLEANUP_V15
+    const sessionId = this._videoSessionId;
+    if (sessionId && this.ownsLiveInternalVideo(sessionId)) {
+      console.log(`[TS6Live] Source finished on bot ${this.config.id}; skipping video queue continuation`);
+      await this.stopVideoStream(reason, detail);
+      return;
+    }
+
     let handled = false;
     if (this.config.videoSourceFinished) {
       try {
@@ -714,6 +769,13 @@ export class VoiceBot extends EventEmitter {
     resolution?: { width: number; height: number };
     videoCodec?: SourceVideoCodec;
   }> {
+    if (source.startsWith(MEDIA_PREFIX)) {
+      const file = await resolveMediaSource(source);
+      this.clearVideoEndTimer();
+      this._videoDurationSec = null;
+      return { path: file, loop: false, durationSec: null };
+    }
+
     const maxDur = this.config.maxVideoDurationSec ?? 900;
     const youtubeDirect = await this.youtubeDirectStream();
     const { path: filePath, audioPath, durationSec, live, resolution, videoCodec } = await downloadVideoForStream(
@@ -865,6 +927,9 @@ export class VoiceBot extends EventEmitter {
     this._streamNotificationsRegistered = false;
     await this.client.connect(opts);
     if (connectionEpoch !== this.connectionEpoch) return;
+
+    this.disposeHeldSignaling();
+    this._streamRegistrationUncertain = false;
     this._status = 'connected';
     this.emit('statusChange', this._status);
     this.emit('connected');
@@ -874,6 +939,13 @@ export class VoiceBot extends EventEmitter {
   }
 
   async stop(): Promise<void> {
+    this.localReadinessAbort?.abort();
+
+    if (this._videoStarting && !this._videoStreaming) {
+      this.abortPendingVideoStart(
+        new Error('Bot stopped during video preparation')
+      );
+    }
     this.connectionIntent++;
     this.connectionEpoch++;
     this._stopGeneration++;
@@ -1939,8 +2011,33 @@ export class VoiceBot extends EventEmitter {
    * it when the countdown ends. Separate from the channel-empty auto-stop: a
    * full channel where nobody opened the stream still frees the encoder.
    */
+  // TS6_CHANNEL_PRESENCE_V225
+  private keepVideoForChannelPresence(): boolean {
+    // Unattended automation must remain independent of viewers.
+    if (
+      this.automation?.active &&
+      !this.automation.configuration.requireListeners
+    ) return true;
+
+    // Personal TS6Live streams retain their existing viewer policy
+    // and their independent authenticated owner watchdog.
+    if (
+      this._videoSessionId &&
+      this.ownsLiveInternalVideo(this._videoSessionId)
+    ) return false;
+
+    // Server-side video continues while a channel peer remains.
+    return this.client.getChannelUserCount() > 0;
+  }
+
   private refreshNoViewerTimer(): void {
-    if (!this._videoStreaming || this._videoStopping || this._noViewerTimeoutSec <= 0 || this._viewers.size > 0) {
+    if (
+      !this._videoStreaming ||
+      this._videoStopping ||
+      this._noViewerTimeoutSec <= 0 ||
+      this._viewers.size > 0 ||
+      this.keepVideoForChannelPresence()
+    ) {
       this.clearNoViewerTimer();
       return;
     }
@@ -1951,7 +2048,12 @@ export class VoiceBot extends EventEmitter {
     if (timeoutSec > 60) {
       this._noViewerWarnTimer = setTimeout(() => {
         this._noViewerWarnTimer = null;
-        if (!this._videoStreaming || this._viewers.size > 0) return;
+        if (
+          !this._videoStreaming ||
+          this._videoStopping ||
+          this._viewers.size > 0 ||
+          this.keepVideoForChannelPresence()
+        ) return;
         if (this._videoSettings.announceAutoStops) {
           this.sendChannelMessage(noViewerWarningNotice());
         }
@@ -1960,7 +2062,12 @@ export class VoiceBot extends EventEmitter {
     this._noViewerTimer = setTimeout(() => {
       this._noViewerTimer = null;
       this._noViewerStopAt = null;
-      if (!this._videoStreaming || this._viewers.size > 0) return;
+      if (
+          !this._videoStreaming ||
+          this._videoStopping ||
+          this._viewers.size > 0 ||
+          this.keepVideoForChannelPresence()
+        ) return;
       console.log(`[VoiceBot ${this.config.id}] Auto-stop: no stream viewers for ${timeoutSec}s`);
       if (this._videoSettings.announceAutoStops) {
         this.sendChannelMessage(autoStopNotice('video', 'no_viewers', timeoutSec));
@@ -1977,6 +2084,16 @@ export class VoiceBot extends EventEmitter {
    * is not a diagnostic probe (no test encodes, no tool spawns) and never runs
    * without an active stream.
    */
+  // CUSTOM_LIVE_RECOVERY
+  private _liveRecovery: {
+    streamId: string | null;
+    source: string;
+    attempts: number;
+    nextAt: number;
+    lastAttemptAt: number;
+    failed: boolean;
+  } | null = null;
+
   private startHealthMonitor(): void {
     this.stopHealthMonitor();
     this._videoHealthTimer = setInterval(() => {
@@ -1985,6 +2102,7 @@ export class VoiceBot extends EventEmitter {
   }
 
   private stopHealthMonitor(): void {
+    this._liveRecovery = null;
     if (this._videoHealthTimer) {
       clearInterval(this._videoHealthTimer);
       this._videoHealthTimer = null;
@@ -2014,12 +2132,89 @@ export class VoiceBot extends EventEmitter {
         this.emit('statusChange', this._status);
       }
 
-      if (stats.encoder?.state === 'exited') {
+      const liveSource = this._videoSourceMode === 'live'
+        ? this._videoSource
+        : null;
+
+      if (this._liveRecovery &&
+          (this._liveRecovery.streamId !== streamId ||
+           this._liveRecovery.source !== liveSource)) {
+        this._liveRecovery = null;
+      }
+
+      if (liveSource && this._liveRecovery &&
+          stats.encoder?.state === 'running' &&
+          (stats.health?.frames ?? 0) > 0 &&
+          (stats.health?.sampleAgeSecs ?? Infinity) < 15 &&
+          Date.now() - this._liveRecovery.lastAttemptAt >= 60000) {
+        console.log(`[VoiceBot ${this.config.id}] Live recovery stable`);
+        this._liveRecovery = null;
+      }
+
+      const recoveryFailed = this._liveRecovery?.failed &&
+        stats.encoder?.state !== 'running';
+
+      if (stats.encoder?.state === 'exited' || recoveryFailed) {
         const exit = classifyEncoderExit({
           mode: this._videoSourceMode ?? 'vod',
           loop: this._videoLoop,
-          exitError: stats.encoder.exitError ?? null,
+          exitError: stats.encoder?.exitError ?? null,
         });
+        if (liveSource && exit.reason === 'source_unreachable') {
+          const recovery = this._liveRecovery ?? {
+            streamId,
+            source: liveSource,
+            attempts: 0,
+            nextAt: 0,
+            lastAttemptAt: 0,
+            failed: false,
+          };
+
+          this._liveRecovery = recovery;
+
+          if (recovery.attempts < 8) {
+            if (Date.now() < recovery.nextAt) return;
+
+            recovery.attempts++;
+            recovery.lastAttemptAt = Date.now();
+
+            const delay = Math.min(
+              30000,
+              5000 * Math.pow(2, recovery.attempts - 1),
+            );
+
+            console.warn(
+              `[VoiceBot ${this.config.id}] Live recovery attempt ${recovery.attempts}/8`
+            );
+
+            try {
+              await this.setVideoSource(
+                liveSource,
+                undefined,
+                'live',
+                [...this._videoLocalHosts],
+              );
+              recovery.failed = false;
+              console.log(
+                `[VoiceBot ${this.config.id}] Live recovery source restarted`
+              );
+            } catch {
+              recovery.failed = true;
+              console.warn(
+                `[VoiceBot ${this.config.id}] Live recovery restart failed`
+              );
+            } finally {
+              recovery.nextAt = Date.now() + delay;
+            }
+            return;
+          }
+
+          console.warn(
+            `[VoiceBot ${this.config.id}] Live recovery retry limit reached`
+          );
+          this._liveRecovery = null;
+        }
+
         console.warn(`[VoiceBot ${this.config.id}] Encoder exited (${exit.reason})`);
         await this.handleVideoSourceFinished(exit.reason, exit.detail);
         return;
@@ -2340,7 +2535,23 @@ export class VoiceBot extends EventEmitter {
       videoCodec: resolved.videoCodec,
     });
     // Each source starts at Auto's own choice, which is as high as it may go.
-    this._videoAdaptive = requested === 'auto' ? new AdaptiveQualityController(quality.actual) : null;
+    // TS6_LIVE_CLIENT_QUALITY
+    const ts6LiveClientQuality =
+      resolved.path === 'http://ts6-live-ingest:8888/test/index.m3u8' &&
+      mode === 'live' &&
+      this._videoEncoder?.selected === 'h264' &&
+      this._videoLocalHosts.some(
+        host => host.trim().toLowerCase() === 'ts6-live-ingest'
+      );
+
+    this._videoAdaptive =
+      requested === 'auto' && !ts6LiveClientQuality
+        ? new AdaptiveQualityController(quality.actual)
+        : null;
+
+    if (ts6LiveClientQuality) {
+      console.log(`[TS6Live] Client-controlled quality: adaptive encoding disabled`);
+    }
     this._videoSourceDurationSec = probe?.durationSec ?? resolved.durationSec ?? null;
     this._adaptiveResumeWarned = false;
 
@@ -2430,11 +2641,56 @@ export class VoiceBot extends EventEmitter {
     );
   }
 
+  // TS6_LIVE_INTERNAL_V6
+  private liveOwnedSessionId: string | null = null;
+
+  claimLiveInternalVideo(quality: {preset:'480p'|'720p'|'1080p'|'1440p'; framerate:30|60; bitrateKbps:number}) {
+    if (this._streamRegistrationUncertain ||
+        this._status !== 'connected' || this._videoStreaming || this._videoStarting || this._videoStopping || this.musicSessionInfo() || this.automation?.active) {
+      throw new Error('Bot unavailable');
+    }
+    const completion = this.startVideoStream('http://ts6-live-ingest:8888/test/index.m3u8', {
+      preset: quality.preset, encoder: 'h264', framerate: quality.framerate, bitrate: `${quality.bitrateKbps}k`,
+      sourceMode: 'live', localHosts: ['ts6-live-ingest'], replaceSessionIds: [],
+    });
+    // startVideoStream claims the ID synchronously, before its first await.
+    const sessionId = this._videoSessionId;
+    if (!sessionId || !this._videoStarting) {
+      void completion.catch(() => {});
+      throw new Error('Video claim failed');
+    }
+    this.liveOwnedSessionId = sessionId;
+    return { sessionId, completion };
+  }
+
+  ownsLiveInternalVideo(sessionId: string): boolean {
+    return this.liveOwnedSessionId === sessionId && this._videoSessionId === sessionId;
+  }
+
+  async stopLiveInternalVideo(sessionId: string): Promise<void> {
+    if (!this.ownsLiveInternalVideo(sessionId)) return;
+    // No await between ownership check and synchronous stop/abort initiation.
+    await this.stopVideoStream('manual', 'Live Live session ended');
+  }
+
   /** Start video streaming to TS6 via WebRTC. Resolves `alreadyRunning` for an exact duplicate. */
   async startVideoStream(source: string, options: VideoStreamStartOptions = {}): Promise<{ alreadyRunning: boolean }> {
     if (this._status !== 'connected' && this._status !== 'playing' && this._status !== 'paused') {
       throw new Error('Bot is not connected');
     }
+    // TS6_GHOST_STREAM_V21
+    if (this._streamRegistrationUncertain) {
+      throw new AppError(
+        409,
+        'Previous stream registration is uncertain',
+        'Restart this bot before starting another stream.',
+        {
+          reason: 'stream_registration_uncertain',
+          retryable: false,
+        },
+      );
+    }
+
     if (this.equivalentVideoAlreadyRunning(source, options)) {
       return { alreadyRunning: true };
     }
@@ -2457,6 +2713,8 @@ export class VoiceBot extends EventEmitter {
         this.clearPlayback('replaced_by_video', 'Replaced by a video stream');
         this.emit('mediaSessionReplaced', music);
       }
+      await this.prepareLocalVideo(source);
+      if (this._videoStartAbortError) throw this._videoStartAbortError;
       await this.startVideoStreamClaimed(source, options);
     } catch (err) {
       if (!this._videoStreaming) this._videoSessionId = null;
@@ -2468,6 +2726,10 @@ export class VoiceBot extends EventEmitter {
   }
 
   private async startVideoStreamClaimed(source: string, options: VideoStreamStartOptions): Promise<void> {
+    if (this._streamRegistrationUncertain) {
+      throw new Error('Stream registration blocked until bot reconnect');
+    }
+
     // An explicit start volume becomes the bot volume. Otherwise IPTV and
     // video use whatever !vol / the music slider last set.
     this.assignSharedVolume(options.volume != null ? options.volume : this.config.volume);
@@ -2587,6 +2849,12 @@ export class VoiceBot extends EventEmitter {
     // waitHealthy/getEncoders may already have set it.
     this._videoSource = source;
     try {
+      if (this._streamRegistrationUncertain) {
+        throw new Error(
+          'Previous stream registration is uncertain. Restart this bot before starting another stream.'
+        );
+      }
+
       if (this._videoStartAbortError) throw this._videoStartAbortError;
       await this.applyVideoSource(source, requestedQuality);
       if (this._videoStartAbortError) throw this._videoStartAbortError;
@@ -2614,10 +2882,14 @@ export class VoiceBot extends EventEmitter {
     const signaling = this.signaling;
     const streamPromise = new Promise<ActiveStream>((resolve, reject) => {
       const timeout = setTimeout(() => {
-        this._videoStartReject = null;
-        console.warn(`[VoiceBot ${this.config.id}] No reply to setupstream within 10s`);
-        reject(new Error('TeamSpeak did not answer the stream request within 10 seconds'));
-      }, 10000);
+        this._streamRegistrationUncertain = true;
+
+        console.warn(
+          `[GhostStream V2] bot=${this.config.id} setupstream timeout after 30s; registration blocked until reconnect`
+        );
+
+        fail(new Error('TeamSpeak did not answer the stream request within 30 seconds'));
+      }, 30000);
       const fail = (err: Error) => {
         clearTimeout(timeout);
         signaling.removeListener('streamStarted', handler);
@@ -2672,7 +2944,8 @@ export class VoiceBot extends EventEmitter {
         || (err instanceof Error && /did not answer the stream request/i.test(err.message));
       this._videoStartAbortError = null;
       if (holdForLateConfirm && signaling) {
-        this.holdSignalingForLateStop(signaling);
+        this._streamRegistrationUncertain = true;
+        this.holdSignalingForLateStop(signaling, 60_000);
       } else {
         this.releaseSignaling();
       }
@@ -2726,6 +2999,7 @@ export class VoiceBot extends EventEmitter {
     detail: string | null = null,
     options: { cancelPendingRequests?: boolean } = {},
   ): Promise<void> {
+    this.localReadinessAbort?.abort();
     if (options.cancelPendingRequests) this._stopGeneration++;
     if (reason === 'manual') this.automation?.manualStop();
     if (!this._videoStopPromise) {
@@ -2821,6 +3095,9 @@ export class VoiceBot extends EventEmitter {
     sourceMode?: VideoSourceModeRequest,
     localHosts: string[] = [],
   ): Promise<void> {
+    if (this._videoSessionId && this.liveOwnedSessionId === this._videoSessionId) {
+      throw new AppError(409, 'Stop the Live Live stream before switching its source');
+    }
     if (!this._videoStreaming || this._videoStopping || !this.sidecarHttp) {
       throw new Error('No active video stream');
     }
@@ -2857,6 +3134,15 @@ export class VoiceBot extends EventEmitter {
     if (!this._videoStreaming || this._videoStopping || !this.sidecarHttp || this._activeStreamId !== streamId) {
       throw new Error('No active video stream');
     }
+    const preparationEpoch = this.connectionEpoch;
+    await this.prepareLocalVideo(source);
+
+    if (this.connectionEpoch !== preparationEpoch ||
+        !this._videoStreaming || this._videoStopping ||
+        !this.sidecarHttp || this._activeStreamId !== streamId) {
+      throw new Error('Video source preparation cancelled');
+    }
+
     const previous = {
       source: this._videoSource,
       modeRequest: this._videoSourceModeRequest,
@@ -2981,7 +3267,9 @@ export class VoiceBot extends EventEmitter {
     };
     const disposeHold = () => finish();
     const onStarted = (stream: ActiveStream) => {
-      if (botClid != null && stream.clid !== botClid) return;
+      if (!botClid || !stream.id ||
+          stream.clid !== botClid ||
+          this.client.getClientId() !== botClid) return;
       // Replacement start already owns signaling — do not stopstream its confirm.
       if (this.signaling != null && this.signaling !== signaling) {
         finish();
@@ -3009,13 +3297,29 @@ export class VoiceBot extends EventEmitter {
 
     this.signaling.on('joinStreamRequest', (params: Record<string, string>) => {
       const viewerClid = parseInt(params.clid) || 0;
-      const streamId = params.id || this._activeStreamId;
+      // TS6_GHOST_STREAM_V1
+      const streamId = params.id || params.stream_id || this._activeStreamId;
       if (!streamId || !viewerClid) return;
+
+      if (streamId !== this._activeStreamId || this._videoStopping) {
+        console.warn(
+          `[GhostStream V1] Rejected stale join: bot=${this.config.id} clid=${viewerClid}`
+        );
+        this.signaling?.sendJoinResponse(viewerClid, streamId, false);
+        return;
+      }
       console.log(`[VoiceBot ${this.config.id}] Viewer join request: clid=${viewerClid}`);
       this.handleViewerJoin(viewerClid, streamId);
     });
 
     this.signaling.on('streamClientLeft', (params: Record<string, string>) => {
+      const streamId = params.id || params.stream_id;
+
+      if (streamId && streamId !== this._activeStreamId) {
+        console.warn(`[GhostStream V1] Ignored stale leave: bot=${this.config.id}`);
+        return;
+      }
+
       const clid = parseInt(params.clid) || 0;
       if (this._viewers.has(clid)) {
         console.log(`[VoiceBot ${this.config.id}] Viewer left: clid=${clid}`);
@@ -3029,6 +3333,20 @@ export class VoiceBot extends EventEmitter {
 
   private async handleSignalingMessage(msg: SignalingMessage): Promise<void> {
     if (!this.sidecarHttp) return;
+
+    if (msg.type === 'answer' ||
+        msg.type === 'ice_candidate' ||
+        msg.type === 'reconnect') {
+
+      if (!this._activeStreamId || this._videoStopping) return;
+
+      if (msg.streamId && msg.streamId !== this._activeStreamId) {
+        console.warn(
+          `[GhostStream V1] Ignored stale ${msg.type}: bot=${this.config.id} clid=${msg.clid}`
+        );
+        return;
+      }
+    }
 
     switch (msg.type) {
       case 'answer':
@@ -3068,12 +3386,30 @@ export class VoiceBot extends EventEmitter {
   private async handleViewerJoin(viewerClid: number, streamId: string): Promise<void> {
     if (!this.sidecarHttp || !this.signaling) return;
 
+    if (streamId !== this._activeStreamId || this._videoStopping) return;
+
+    const joinSidecar = this.sidecarHttp;
+    const joinSignaling = this.signaling;
+
     try {
       if (this._viewers.has(viewerClid)) {
         try { await this.sidecarHttp.closePeer(String(viewerClid)); } catch { /* ignore */ }
       }
 
-      const result = await this.sidecarHttp.createPeer(String(viewerClid), this._videoEncoder?.codec);
+      if (this.sidecarHttp !== joinSidecar ||
+          this.signaling !== joinSignaling ||
+          this._activeStreamId !== streamId ||
+          this._videoStopping) return;
+
+      const result = await joinSidecar.createPeer(String(viewerClid), this._videoEncoder?.codec);
+
+      if (this.sidecarHttp !== joinSidecar ||
+          this.signaling !== joinSignaling ||
+          this._activeStreamId !== streamId ||
+          this._videoStopping) {
+        console.warn(`[GhostStream V1] Discarded obsolete peer result`);
+        return;
+      }
 
       const viewer: VideoViewerInfo = {
         clid: viewerClid,

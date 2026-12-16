@@ -6,6 +6,9 @@
  */
 
 export interface ChannelBot {
+  // TS6_MEDIA_ROUTING_V1
+  musicActive?: boolean;
+  videoActive?: boolean;
   id: number;
   /** Bot name and connect nickname; the live nickname follows now-playing titles. */
   names: string[];
@@ -57,4 +60,63 @@ export function chooseCommandBot(bots: ChannelBot[], targetId: number | null): n
   if (targetId != null && bots.some((b) => b.id === targetId)) return targetId;
   const byId = [...bots].sort((a, b) => a.id - b.id);
   return (byId.find((b) => b.active) ?? byId[0]).id;
+}
+
+
+// TS6_MEDIA_ROUTING_V1
+const musicCommands = new Set([
+  'play', 'radio', 'playlist', 'pl',
+  'stop', 'pause', 'skip', 'next',
+  'prev', 'previous', 'again',
+  'seek', 'repeat', 'remove',
+  'queue', 'shuffle', 'voteskip',
+  'playlistvote', 'history',
+  'np', 'nowplaying', 'search', 'select',
+  'spotify'
+]);
+
+const videoCommands = new Set([
+  'watch', 'tv', 'iptv',
+  'stream', 'stopstream', 'viewers'
+]);
+
+export function chooseMediaCommandBot(
+  bots: ChannelBot[],
+  targetId: number | null,
+  command: string,
+): number | null {
+  // Explizite Bot-Nennung unveraendert respektieren.
+  if (targetId !== null) {
+    return chooseCommandBot(bots, targetId);
+  }
+
+  const name = command.toLowerCase();
+
+  const music = musicCommands.has(name);
+  const video = videoCommands.has(name);
+
+  // Allgemeine Befehle behalten das bisherige Verhalten.
+  if (!music && !video) {
+    return chooseCommandBot(bots, targetId);
+  }
+
+  const matching = bots.filter(b =>
+    music ? b.musicActive : b.videoActive
+  );
+
+  if (matching.length > 0) {
+    return chooseCommandBot(matching, null);
+  }
+
+  const idle = bots.filter(b =>
+    !b.active && !b.musicActive && !b.videoActive
+  );
+
+  if (idle.length > 0) {
+    return chooseCommandBot(idle, null);
+  }
+
+  // Kompatibilitaet fuer Channels ohne freien Bot.
+  // Bestehende Session-Konfliktpruefungen bleiben wirksam.
+  return chooseCommandBot(bots, null);
 }

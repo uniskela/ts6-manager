@@ -26,6 +26,7 @@ describe('viewer signaling errors stay one log record', () => {
 
   it('quotes an ICE relay error', async () => {
     const bot = makeBot();
+    (bot as any)._activeStreamId = "stream-current";
     (bot as any).sidecarHttp = {
       addIceCandidate: async () => { throw new Error(nasty); },
     };
@@ -42,6 +43,7 @@ describe('viewer signaling errors stay one log record', () => {
 
   it('quotes an answer relay error and still accepts a later candidate', async () => {
     const bot = makeBot();
+    (bot as any)._activeStreamId = "stream-current";
     let candidates = 0;
     (bot as any).sidecarHttp = {
       setAnswer: async () => { throw new Error(nasty); },
@@ -58,4 +60,138 @@ describe('viewer signaling errors stay one log record', () => {
     });
     assert.equal(candidates, 1);
   });
+});
+
+
+// TS6_GHOST_STREAM_REGRESSION_TESTS
+
+describe('ghost stream signaling protection', () => {
+
+  function fixture() {
+    const bot = makeBot() as any;
+    const calls: string[] = [];
+
+    bot._activeStreamId = 'stream-current';
+    bot._videoStreaming = true;
+
+    bot.sidecarHttp = {
+      setAnswer: async () => { calls.push('answer'); },
+      addIceCandidate: async () => { calls.push('ice'); },
+      closePeer: async () => { calls.push('close'); },
+      createPeer: async () => {
+        calls.push('create');
+        return { sdp: 'v=0' };
+      },
+    };
+
+    return { bot, calls };
+  }
+
+  it('accepts signaling for the current stream', async () => {
+    const { bot, calls } = fixture();
+
+    await bot.handleSignalingMessage({
+      type: 'answer',
+      streamId: 'stream-current',
+      clid: 42,
+      sdp: 'v=0',
+      raw: '',
+    });
+
+    await bot.handleSignalingMessage({
+      type: 'ice_candidate',
+      streamId: 'stream-current',
+      clid: 42,
+      candidate: 'candidate:test',
+      raw: '',
+    });
+
+    assert.deepEqual(calls, ['answer', 'ice']);
+  });
+
+  it('rejects ICE candidates belonging to an old stream', async () => {
+    const { bot, calls } = fixture();
+
+    await bot.handleSignalingMessage({
+      type: 'ice_candidate',
+      streamId: 'stream-old',
+      clid: 42,
+      candidate: 'candidate:old',
+      raw: '',
+    });
+
+    assert.deepEqual(calls, []);
+  });
+
+  it('rejects SDP answers belonging to an old stream', async () => {
+    const { bot, calls } = fixture();
+
+    await bot.handleSignalingMessage({
+      type: 'answer',
+      streamId: 'stream-old',
+      clid: 42,
+      sdp: 'v=0',
+      raw: '',
+    });
+
+    assert.deepEqual(calls, []);
+  });
+
+  it('ignores reconnect requests belonging to an old stream', async () => {
+    const { bot, calls } = fixture();
+
+    await bot.handleSignalingMessage({
+      type: 'reconnect',
+      streamId: 'stream-old',
+      clid: 42,
+      raw: '',
+    });
+
+    assert.deepEqual(calls, []);
+  });
+
+  it('rejects signaling without an active stream', async () => {
+    const { bot, calls } = fixture();
+
+    bot._activeStreamId = null;
+
+    await bot.handleSignalingMessage({
+      type: 'ice_candidate',
+      clid: 42,
+      candidate: 'candidate:test',
+      raw: '',
+    });
+
+    assert.deepEqual(calls, []);
+  });
+
+  it('rejects signaling while the stream is stopping', async () => {
+    const { bot, calls } = fixture();
+
+    bot._videoStopping = true;
+
+    await bot.handleSignalingMessage({
+      type: 'answer',
+      streamId: 'stream-current',
+      clid: 42,
+      sdp: 'v=0',
+      raw: '',
+    });
+
+    assert.deepEqual(calls, []);
+  });
+
+  it('retains compatibility with signaling without a stream ID', async () => {
+    const { bot, calls } = fixture();
+
+    await bot.handleSignalingMessage({
+      type: 'ice_candidate',
+      clid: 42,
+      candidate: 'candidate:test',
+      raw: '',
+    });
+
+    assert.deepEqual(calls, ['ice']);
+  });
+
 });

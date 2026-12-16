@@ -346,6 +346,27 @@ func (p *egressProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			w.Header().Add(k, v)
 		}
 	}
+	// CUSTOM_MPEGTS_CLOSE_DELIMITED
+	// Preserve close-delimited MPEG-TS responses.
+	// Avoid a terminal HTTP chunk that can bypass
+	// FFmpeg 5.1's native reconnect handling.
+	if r.Method == http.MethodGet &&
+		r.ProtoMajor == 1 &&
+		resp.StatusCode == http.StatusOK &&
+		resp.ContentLength < 0 &&
+		resp.Close &&
+		len(resp.TransferEncoding) == 0 &&
+		strings.EqualFold(
+			strings.TrimSpace(strings.SplitN(
+				resp.Header.Get("Content-Type"), ";", 2,
+			)[0]), "video/mp2t",
+		) {
+		w.Header().Del("Content-Length")
+		w.Header().Set("Transfer-Encoding", "identity")
+		w.Header().Set("Connection", "close")
+		log.Printf("[EgressDiag] MPEG-TS close-delimited response")
+	}
+
 	w.WriteHeader(resp.StatusCode)
 	// Live streams never end: flush as data arrives.
 	copyFlushing(w, resp.Body)
@@ -401,10 +422,17 @@ func writeEgressError(w http.ResponseWriter, err error) {
 func copyFlushing(w http.ResponseWriter, body io.Reader) {
 	flusher, _ := w.(http.Flusher)
 	buf := make([]byte, 32*1024)
+
+	// CUSTOM_EGRESS_DIAGNOSTICS
+	started := time.Now()
+	var received int64
 	for {
 		n, err := body.Read(buf)
 		if n > 0 {
+			received += int64(n)
 			if _, werr := w.Write(buf[:n]); werr != nil {
+				log.Printf("[EgressDiag] Downstream closed after %.2fs bytes=%d errorType=%T",
+					time.Since(started).Seconds(), received, werr)
 				return
 			}
 			if flusher != nil {
@@ -412,6 +440,13 @@ func copyFlushing(w http.ResponseWriter, body io.Reader) {
 			}
 		}
 		if err != nil {
+			duration := time.Since(started)
+			if duration >= 20*time.Second || !errors.Is(err, io.EOF) {
+				log.Printf("[EgressDiag] Upstream ended after %.2fs bytes=%d eof=%v unexpectedEOF=%v errorType=%T",
+					duration.Seconds(), received,
+					errors.Is(err, io.EOF),
+					errors.Is(err, io.ErrUnexpectedEOF), err)
+			}
 			return
 		}
 	}

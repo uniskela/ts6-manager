@@ -1,0 +1,35 @@
+#!/usr/bin/env bash
+set -u
+helper=/usr/local/sbin/ts6-live-firewall
+conf=/etc/ts6-live/firewall.nft
+backend="${TS6_LIVE_BACKEND_CONTAINER:-ts6-backend}"
+clear_sets(){ "$helper" clear >/dev/null 2>&1 || true; }
+dkr(){ /usr/bin/timeout 3s /usr/bin/docker "$@"; }
+trap 'clear_sets; exit 0' TERM INT
+if ! /usr/sbin/nft list table inet ts6_live >/dev/null 2>&1; then
+    /usr/sbin/nft -f "$conf" || exit 1
+fi
+clear_sets
+while true; do
+    if ! /usr/sbin/nft list chain inet ts6_live rtmps_gate 2>/dev/null | grep -q 'hook input'; then
+        echo '[V16H] Dedicated firewall hook missing; closing bound proxy' >&2
+        exit 1
+    fi
+    if ! systemctl is-active --quiet ts6-live-ingest-guard.service; then
+        clear_sets
+    elif stamp=$(dkr exec "$backend" head -c 32 /run/ts6-live-firewall/watchdog 2>/dev/null) && [[ "$stamp" =~ ^[0-9]{13}$ ]]; then
+        now=$(date +%s%3N)
+        if ((now-stamp <= 8000 && stamp-now <= 1000)); then
+            if raw=$(dkr exec "$backend" head -c 4097 /run/ts6-live-firewall/grant.json 2>/dev/null) && [[ ${#raw} -le 4096 && "$raw" != null && -n "$raw" ]]; then
+                printf '%s' "$raw" | "$helper" sync >/dev/null 2>&1 || clear_sets
+            else
+                clear_sets
+            fi
+        else
+            clear_sets
+        fi
+    else
+        clear_sets
+    fi
+    sleep 1
+ done
