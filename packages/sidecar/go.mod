@@ -1,18 +1,20 @@
 module ts6-media-sidecar
 
-// go 1.26.11 is the minimum toolchain with the net/http fix for
+// go 1.26.12 is the minimum toolchain with the net/http fix for
 // GO-2026-6859 / CVE-2026-97054 (MaxBytesReader header race -> runtime
-// panic) and the crypto/x509 fix for GO-2026-6809. Do not lower this
-// floor without re-running govulncheck. See #693.
-go 1.26.11
+// panic), the crypto/x509 fix for GO-2026-6809, and the Go 1.26.12 stdlib
+// fixes for CVE-2026-97044, CVE-2026-97047, CVE-2026-97048, CVE-2026-97049,
+// and CVE-2026-97053 (net/http, net/http/httputil, mime, and mime/multipart).
+// Do not lower this floor without re-running govulncheck. See #693.
+go 1.26.12
 
 require (
 	github.com/pion/ice/v4 v4.4.10
 	github.com/pion/interceptor v0.1.53
-	github.com/pion/rtcp v1.2.20
+	github.com/pion/rtcp v1.2.21
 	github.com/pion/rtp v1.10.6
 	github.com/pion/webrtc/v4 v4.2.29
-	golang.org/x/net v0.63.0
+	golang.org/x/net v0.65.0
 )
 
 require (
@@ -29,7 +31,7 @@ require (
 	github.com/pion/transport/v5 v5.1.5 // indirect
 	github.com/pion/turn/v5 v5.1.3 // indirect
 	github.com/wlynxg/anet v0.0.5 // indirect
-	golang.org/x/crypto v0.59.0 // indirect
-	golang.org/x/sys v0.50.0 // indirect
+	golang.org/x/crypto v0.61.0 // indirect
+	golang.org/x/sys v0.51.0 // indirect
 	golang.org/x/time v0.14.0 // indirect
 )
