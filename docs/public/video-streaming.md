@@ -429,7 +429,7 @@ The all-in-one image keeps the backend and sidecar on loopback behind nginx. For
 
 The sidecar uses RTCP Sender Reports and adaptive pacing controls for A/V synchronization. Environment variables allow limited tuning of playout buffering, bias, queue sizes, bitrate, and encoder behavior.
 
-Live IPTV timestamps are often discontinuous (PCR breaks, HLS segment edges, non-monotonic DTS). The live ffmpeg command adds `igndts` so those frames are not dropped, and `aresample=async=1000` so Opus stays on a continuous clock. If an RTP timestamp still jumps by more than a second, or steps backwards, the sidecar rebases that track instead of holding playout at the maximum sync delay — a hold that otherwise sounds like the audio cutting out. On-demand files and VOD do not get the live audio filters.
+Live stream timestamps are often discontinuous (PCR breaks, HLS `#EXT-X-DISCONTINUITY` ad stitches, segment edges). The live ffmpeg command keeps input DTS intact (`+genpts+discardcorrupt`, without `igndts`) so FFmpeg's built-in discontinuity detection rebases large timeline jumps across both video and audio together, and adds `aresample=async=1000` so Opus stays on a continuous clock. If an RTP timestamp still jumps by more than a second, or steps backwards, the sidecar rebases that track instead of holding playout at the maximum sync delay — a hold that otherwise sounds like the audio cutting out. On-demand files and VOD do not get the live audio filters.
 
 See [Environment variables](environment-variables.md) for the available sidecar settings.
 
