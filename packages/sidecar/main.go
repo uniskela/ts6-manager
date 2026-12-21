@@ -1638,13 +1638,14 @@ func (s *Sidecar) buildFFmpegArgs(req SourceRequest, spec EncoderSpec, lowPower 
 				args = append(args, "-stream_loop", "-1")
 			}
 
-			// Live IPTV often has non-monotonic DTS. Without igndts, ffmpeg drops
-			// those audio frames and the stream cuts in and out.
-			fflags := "+genpts+discardcorrupt"
-			if mode == modeLive {
-				fflags = "+genpts+igndts+discardcorrupt"
-			}
-			args = append(args, "-fflags", fflags)
+			// Keep input DTS intact for live streams too. Setting -fflags +igndts
+			// clears pkt->dts, which disables (FFmpeg 5.1) or delays (FFmpeg 7+)
+			// FFmpeg's built-in AVFMT_TS_DISCONT discontinuity rebasing across
+			// HLS #EXT-X-DISCONTINUITY stitches (e.g. Twitch pre-roll/mid-roll
+			// ads) and MPEG-TS PCR breaks, letting large PTS jumps reach the
+			// fps filter and freeze video. Live audio still uses aresample=async
+			// and the RTP pacer rebases residual timestamp breaks.
+			args = append(args, "-fflags", "+genpts+discardcorrupt")
 			if mode != modeLive || !livePacedBySource() {
 				args = append(args, "-re")
 			}
