@@ -35,7 +35,8 @@ function effectivePlaylistMode(p: { mode: string; youtubePlaylistId?: string | n
 }
 
 function songMatchesMode(source: string, mode: PlaylistMode): boolean {
-  if (mode === 'local') return source === 'local';
+  // OpenSubsonic tracks are library songs: they join a local playlist for Auto-DJ.
+  if (mode === 'local') return source === 'local' || source === 'subsonic';
   // stream playlists accept youtube + direct url tracks
   return source === 'youtube' || source === 'url';
 }

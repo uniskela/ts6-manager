@@ -60,6 +60,15 @@ Radio stations are operator-configured sources, and the backend's own ffmpeg ope
 
 The allowance covers admin-configured stations only. A URL a user typed or pasted — a `!play` link, a listener-remote link, a Bot Flow HTTP request — keeps the strict rule and stays refused.
 
+### Navidrome (OpenSubsonic)
+
+An administrator can save one Navidrome server per TeamSpeak connection from **Media Library → Navidrome**. The password is encrypted and is not returned by the API. Search and playback use that saved server only.
+
+- A track is read from the configured music folder when the path Navidrome reports stays inside that folder after symlinks are resolved. The reported path is not shown in the library list.
+- Otherwise ffmpeg opens the saved server directly, the same way a radio station is opened. The stream URL carries a Subsonic token and the user name, not the password. It does not go through the media egress proxy, because that proxy allows only ports 80 and 443 and Navidrome commonly uses another port.
+- The saved host may be a public address or a private address. Loopback, link-local and cloud metadata addresses are refused. A URL a listener pastes does not gain this exception.
+- The token URL is not written to the library or to the messages shown when Navidrome cannot be reached.
+
 **What this does not cover.** The proxy controls traffic that yt-dlp and ffmpeg send through it. It is not an operating-system boundary: a downloader that ignored its proxy settings, through a bug or a future change, would not be stopped by it. The proxy also cannot recognise a NAT64 prefix that a network operator chose instead of the standard `64:ff9b::/96`. This applies to every deployment today, including the split Docker stack, the all-in-one image and a backend run outside Docker. Running downloads in a separate container with no route except the proxy is planned for the split stack ([#476](https://github.com/uniskela/ts6-manager/issues/476)). The all-in-one image and native installs will continue to rely on the proxy alone.
 
 **Restricting outbound access yourself.** The backend needs outbound HTTPS for media and its TeamSpeak Query connections. Media downloads need no private-network access. Where you control the host or network:

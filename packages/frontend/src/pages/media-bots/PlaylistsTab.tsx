@@ -170,7 +170,7 @@ export function PlaylistsTab() {
   const isYtLinked = !!detail?.youtubePlaylistId;
 
   const songMatchesMode = (source: string) =>
-    playlistMode === 'local' ? source === 'local' : source === 'youtube' || source === 'url';
+    playlistMode === 'local' ? source === 'local' || source === 'subsonic' : source === 'youtube' || source === 'url';
 
   const availableSongs = songList.filter(
     (s) =>
