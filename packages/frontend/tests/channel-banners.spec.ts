@@ -44,6 +44,7 @@ async function setup(page: Page, request: APIRequestContext, initialPublicUrl: s
   await page.getByRole('button', { name: 'Edit Support' }).click();
   const dialog = page.getByRole('dialog');
   await expect(dialog.getByText('Hosted banners', { exact: true })).toBeVisible();
+  await expect(dialog.getByText('TeamSpeak client 6.0.0-beta5.2 loads remote images only over HTTPS.')).toBeVisible();
   return { calls, dialog };
 }
 
@@ -66,6 +67,7 @@ test('uploading a banner selects its public link and saving sends it as the chan
 
 test('without a public URL the picker asks for one before banners can be chosen', async ({ page, request }) => {
   const { calls, dialog } = await setup(page, request, null);
+  await expect(dialog.getByText(/loads those images only over HTTPS/)).toBeVisible();
   await expect(dialog.getByRole('button', { name: 'Use this hosted banner' })).toBeDisabled();
   await expect(dialog.getByLabel('Public URL')).toHaveValue(new URL(page.url()).origin);
   await dialog.getByLabel('Public URL').fill('https://voice.example.org/');
@@ -101,4 +103,11 @@ test('a saved public URL can be cleared by saving it empty', async ({ page, requ
   await expect.poll(() => calls.find((c) => c.url.endsWith('/api/settings/public-url'))?.body).toBe(JSON.stringify({ publicUrl: '' }));
   await expect(dialog.getByLabel('Public URL')).toHaveValue(new URL(page.url()).origin);
   await expect(dialog.getByRole('button', { name: 'Use this hosted banner' })).toBeDisabled();
+});
+
+test('files page describes client download behaviour from 6.0.0-beta5.2', async ({ page, request }) => {
+  await setup(page, request, 'https://ts.example.com');
+  await page.goto('/files');
+  await expect(page.getByRole('heading', { name: 'File Browser' })).toBeVisible();
+  await expect(page.getByText('From client 6.0.0-beta5.2, a download keeps an existing file of the same name, and office documents and applications are shown in their folder.')).toBeVisible();
 });
