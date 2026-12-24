@@ -1,0 +1,2 @@
+# D1: SHA-256 of the public age-keygen v1.4.0 executable, verified against the upstream release proof.
+6521dc78ad3dff8f45b45f15079010fd50b88746:scripts/ci/d1_age.py:generic-api-key:24
