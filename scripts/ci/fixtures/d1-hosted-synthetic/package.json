@@ -9,5 +9,11 @@
     "@snazzah/davey": "0.1.12",
     "tsx": "4.23.15",
     "typescript": "5.9.3"
+  },
+  "pnpm": {
+    "overrides": {
+      "@discordjs/opus@0.10.0>@discordjs/node-pre-gyp": "npm:@mapbox/node-pre-gyp@2.0.3",
+      "@mapbox/node-pre-gyp@2.0.3>tar": "8.1.5"
+    }
   }
 }

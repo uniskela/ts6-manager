@@ -46,8 +46,8 @@
     }
   ],
   "fixtures": {
-    "package.json": "8a5d74ccae6c0b45e228b3aa1c8a88b2463ec35a40e7502c1c07813a71d48128",
-    "pnpm-lock.yaml": "1303367be9bc787f9806633af800d3a354e5a1f3446042671f0ae5d841bcce8c",
+    "package.json": "9a356c40a0910bf67ca0458a793043efa26c71f7e07cfa33da7799c4d4775c6e",
+    "pnpm-lock.yaml": "52c1c7f59a41efd80d980e6430e0b36d2584940a13f254bdb55922725af4bf81",
     "fixture.mjs": "a28ea4575912cf558f8a4ddca8d0b1b007fceff5e9e2db4d77a23a585a29802c"
   },
   "runtime": {
