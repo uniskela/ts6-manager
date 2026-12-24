@@ -244,7 +244,7 @@ Prebuilt images are published only for immutable `vX.Y.Z` releases created by Re
 | Sidecar  | `uniskela/ts6-manager:sidecar` |
 | All-in-one | `uniskela/ts6-manager:all-in-one` |
 
-When Hub publish is enabled, versioned Hub tags look like `uniskela/ts6-manager:backend-1.10.1`. Prefer GHCR unless you specifically want Docker Hub.
+When Hub publish is enabled, versioned Hub tags look like `uniskela/ts6-manager:backend-1.12.1`. Prefer GHCR unless you specifically want Docker Hub.
 
 Pull GHCR without logging in once the packages are **Public** (Packages → each image → Package settings). The workflow tries to set that automatically after the first publish.
 
