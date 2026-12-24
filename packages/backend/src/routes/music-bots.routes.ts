@@ -1,3 +1,7 @@
+import {
+  searchLocalMedia,
+  playIndexedLocalMedia,
+} from '../voice/watch/local-media.js';
 import { Router, Request, Response, type RequestHandler } from 'express';
 import multer from 'multer';
 import { createHash } from 'node:crypto';
@@ -111,6 +115,89 @@ async function saveRequestHistory(req: Request, bot: VoiceBot, item: QueueItem |
 
 // All routes require admin role
 musicBotRoutes.use(requireRole('admin'));
+
+// Local media from the configured media index.
+musicBotRoutes.get('/local-media', async (req, res, next) => {
+  try {
+    const query = String(req.query.search ?? '').trim().slice(0, 200);
+    const category = String(req.query.category ?? 'all');
+    const page = Number(req.query.page ?? 1);
+
+    if (!['all', 'movie', 'series', 'other'].includes(category)) {
+      throw new AppError(400, 'Invalid media category');
+    }
+
+    if (!Number.isSafeInteger(page) || page < 1 || page > 10000) {
+      throw new AppError(400, 'Invalid page');
+    }
+
+    const prefix = category === 'all' ? '' : category;
+
+    res.setHeader('Cache-Control', 'no-store');
+    res.json(await searchLocalMedia(query, prefix, page, 40));
+  } catch (err) {
+    next(err);
+  }
+});
+
+musicBotRoutes.post('/:id/local-media/play', async (req, res, next) => {
+  try {
+    const id = Number(req.params.id);
+
+    if (!Number.isSafeInteger(id) || id <= 0) {
+      throw new AppError(400, 'Invalid bot ID');
+    }
+
+    const manager: VoiceBotManager = req.app.locals.voiceBotManager;
+    const bot = manager.getBot(id);
+
+    if (!bot) {
+      throw new AppError(404, 'Music bot not found');
+    }
+
+    const file = req.body?.file;
+
+    if (typeof file !== 'string' || !file || file.length > 4096) {
+      throw new AppError(400, 'Invalid media file');
+    }
+
+    const parsed = parseStreamStartOptions({
+      preset: req.body?.preset,
+      encoder: req.body?.encoder,
+      noViewerTimeoutSec: req.body?.noViewerTimeoutSec,
+      sourceMode: 'auto',
+      replaceSessionIds: req.body?.replaceSessionIds,
+    });
+
+    if (parsed.ok && bot.videoStreaming && (
+      parsed.options.preset != null ||
+      parsed.options.encoder != null ||
+      parsed.options.noViewerTimeoutSec != null
+    )) {
+      throw new AppError(409,
+        'Bitte den Stream zuerst stoppen, um die Einstellungen zu wechseln.');
+    }
+
+    if (!parsed.ok) {
+      throw new AppError(400, parsed.error);
+    }
+
+    await runMediaAudited(
+      req,
+      bot,
+      bot.videoStreaming
+        ? 'media.video.source_change'
+        : 'media.video.start',
+      () => playIndexedLocalMedia(
+        manager, bot, file, parsed.options
+      ),
+    );
+
+    res.json({ success: true });
+  } catch (err) {
+    next(err);
+  }
+});
 
 const avatarUpload = multer({ storage: multer.memoryStorage(), limits: { fileSize: MAX_AVATAR_BYTES, files: 1, fields: 0 } }).single('file');
 // Avatar audits record saving the selected image/mode. A TS6 refusal does not

@@ -5,6 +5,7 @@
 
 import type { VideoCodec, VideoEncoderCapabilities, VideoEncoderId, VideoSourceMode } from '@ts6/common';
 import path from 'node:path';
+import { portableMediaSource } from '../watch/media-source.js';
 import { resolvePathUnderMusicDir, type SourceVideoCodec } from './video-download.js';
 
 /** Encoder the sidecar reports running after POST /source. */
@@ -123,7 +124,7 @@ export class SidecarClient {
   async setSource(source: string, options: SidecarSourceOptions = {}): Promise<SidecarEncoderSession | null> {
     // Shared files can have different absolute paths on the backend and sidecar hosts.
     const portableSource = source && !/^https?:\/\//.test(source)
-      ? `music://${path.basename(resolvePathUnderMusicDir(source))}`
+      ? ((await portableMediaSource(source)) ?? `music://${path.basename(resolvePathUnderMusicDir(source))}`)
       : source;
     const res = await this.call('POST', '/source', { source: portableSource, ...options });
     return res?.encoder ?? null;

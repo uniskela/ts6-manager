@@ -1,0 +1,37 @@
+logLevel: info
+
+# Internal media transports.
+rtsp: false
+
+rtmp: true
+rtmpEncryption: optional
+rtmpAddress: :1935
+rtmpsAddress: :1936
+rtmpServerCert: /secure/server.crt
+rtmpServerKey: /secure/server.key
+
+hls: true
+hlsAddress: :8888
+hlsAlwaysRemux: true
+hlsVariant: mpegts
+hlsSegmentCount: 3
+hlsSegmentDuration: 1s
+
+webrtc: false
+srt: false
+
+api: true
+apiAddress: :9997
+
+metrics: false
+pprof: false
+
+# Authentication must be configured before startup.
+authMethod: http
+authHTTPAddress: http://backend:3001/api/live-streaming/ingest/CHANGE_ME_CALLBACK_SECRET
+authHTTPExclude: []
+
+paths:
+  test:
+    source: publisher
+    overridePublisher: false

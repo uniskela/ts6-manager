@@ -80,7 +80,7 @@ export async function handleStopStream(
   bot: VoiceBot,
   userClid: number,
 ): Promise<void> {
-  if (!bot.videoStreaming) {
+  if (!bot.videoStreaming && !bot.videoStartPending) {
     context.reply(bot, userClid, 'No active video stream.');
     return;
   }
@@ -121,7 +121,7 @@ export async function handleChannels(
   context.reply(
     bot,
     userClid,
-    `IPTV channels${search ? ` matching "${search}"` : ''} (first ${channels.length}):\n${list}\n\nUse !tv <name> to stream one.`,
+    `IPTV channels${search ? ` matching "${search}"` : ''} (first ${channels.length}):\n${list}\n\nUse !iptv <name> to stream one.`,
   );
 }
 
@@ -134,7 +134,7 @@ export async function handleTv(
 ): Promise<void> {
   const query = args.trim();
   if (!query) {
-    context.reply(bot, userClid, 'Usage: !tv <channel name>  — Use !channels to list.');
+    context.reply(bot, userClid, 'Usage: !iptv <channel name>  — Use !channels to list.');
     return;
   }
   const serverConfigId = bot.currentConfig.serverConfigId;

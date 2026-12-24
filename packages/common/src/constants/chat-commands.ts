@@ -35,6 +35,7 @@ export const BUILTIN_CHAT_COMMANDS = [
   'stopstream',
   'viewers',
   'channels',
+  'watch',
   'tv',
   'iptv',
   'lyrics',
@@ -58,7 +59,7 @@ export const MEDIA_COMMAND_GROUP_BY_COMMAND = {
   stop: 'playback', pause: 'playback', skip: 'playback', next: 'playback',
   prev: 'playback', vol: 'playback', volume: 'playback', repeat: 'playback', seek: 'playback',
   queue: 'queue', add: 'queue', shuffle: 'queue', playlist: 'queue', pl: 'queue', remove: 'queue',
-  stream: 'video', stopstream: 'video', tv: 'video', iptv: 'video',
+  stream: 'video', stopstream: 'video', watch: 'video', tv: 'video', iptv: 'video',
   voteskip: 'listener', playlistvote: 'listener', remote: 'listener',
 } as const satisfies Record<BuiltinChatCommand, MediaCommandGroup | 'info' | 'listener'>;
 

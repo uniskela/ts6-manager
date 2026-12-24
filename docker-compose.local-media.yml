@@ -1,0 +1,32 @@
+services:
+  backend:
+    environment:
+      LOCAL_VIDEO_ROOT: /media
+      WATCH_MEDIA_HOST_ROOT: /media
+      WATCH_MEDIA_ROOT: /media
+      WATCH_MEDIA_INDEX_FILE: /media-index/media-index.txt
+      LOCAL_FILE_PRELOAD_ENABLED: "true"
+    volumes:
+      - type: bind
+        source: ${TS6_LOCAL_MEDIA_DIR:?Configure TS6_LOCAL_MEDIA_DIR}
+        target: /media
+        read_only: true
+        bind:
+          create_host_path: false
+      - type: bind
+        source: ${TS6_LOCAL_MEDIA_INDEX_DIR:?Configure TS6_LOCAL_MEDIA_INDEX_DIR}
+        target: /media-index
+        read_only: true
+        bind:
+          create_host_path: false
+
+  sidecar:
+    environment:
+      LOCAL_VIDEO_ROOT: /media
+    volumes:
+      - type: bind
+        source: ${TS6_LOCAL_MEDIA_DIR:?Configure TS6_LOCAL_MEDIA_DIR}
+        target: /media
+        read_only: true
+        bind:
+          create_host_path: false

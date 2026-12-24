@@ -1,0 +1,19 @@
+[Unit]
+Description=TS6 Live Streaming RTMPS Proxy
+Requires=docker.service
+Wants=network-online.target
+BindsTo=ts6-live-ingest-guard.service ts6-live-firewall-sync.service
+After=docker.service network-online.target ts6-live-ingest-guard.service ts6-live-firewall-sync.service
+
+[Service]
+Type=simple
+User=nobody
+NoNewPrivileges=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectHome=yes
+EnvironmentFile=/run/ts6-live-rtmps.env
+ExecStartPre=+/usr/local/sbin/ts6-live-firewall-gate verify
+ExecStart=/usr/bin/systemd-socket-activate -l [::]:1936 /usr/lib/systemd/systemd-socket-proxyd --connections-max=8 ${TS6_INGEST_TARGET}
+Restart=on-failure
+RestartSec=3

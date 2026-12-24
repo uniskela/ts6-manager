@@ -45,8 +45,9 @@ export const BUILTIN_COMMAND_HELP: { name: string; usage: string; blurb: string 
   { name: 'stopstream', usage: '!stopstream', blurb: 'Stop video stream' },
   { name: 'viewers', usage: '!viewers', blurb: 'List stream viewers' },
   { name: 'channels', usage: '!channels [search]', blurb: 'List IPTV channels' },
-  { name: 'tv', usage: '!tv <name>', blurb: 'Stream an IPTV channel' },
-  { name: 'iptv', usage: '!iptv <name>', blurb: 'Alias for !tv' },
+  { name: 'watch', usage: '!watch <title|number>', blurb: 'Search and play local movies or series' },
+  { name: 'tv', usage: '!tv [next|stop]', blurb: 'Random local movie and series programme' },
+  { name: 'iptv', usage: '!iptv <name>', blurb: 'Stream an IPTV channel' },
   { name: 'lyrics', usage: '!lyrics [artist - title]', blurb: 'Show lyrics for now playing or search' },
 ];
 

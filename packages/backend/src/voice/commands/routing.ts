@@ -1,10 +1,11 @@
 import type { VoiceBot } from '../voice-bot.js';
+import { handleWatch, handleLocalTv, clearLocalTv } from '../watch/local-media.js';
 import { BUILTIN_CHAT_COMMANDS } from '../chat-commands.js';
 import type { EventBridge } from '../../bot-engine/event-bridge.js';
 import { channelListenerKey } from '../music-command-channels.js';
 import type { CommandContext } from './context.js';
 import { botOccupiesChannel, isBotSummonable } from './channel-ownership.js';
-import { chooseCommandBot, parseBotTarget, type ChannelBot } from './targeting.js';
+import { chooseMediaCommandBot, parseBotTarget, type ChannelBot } from './targeting.js';
 import { channelCommandKey, claimChannelCommand } from './dedupe.js';
 import { checkMediaCommand, handleVoteSkip } from './media-access.js';
 import { handlePlaylistVote } from './playlist-vote-chat.js';
@@ -199,7 +200,11 @@ function channelBots(
     return {
       id,
       names: [cfg.name, cfg.nickname].filter((n): n is string => !!n),
-      active: peer.status === 'playing' || peer.status === 'paused' || peer.videoStreaming,
+      active: peer.status === 'playing' || peer.status === 'paused' ||
+        peer.videoStreaming || peer.videoStartPending,
+      musicActive: !peer.videoStreaming && !peer.videoStartPending &&
+        (peer.status === 'playing' || peer.status === 'paused'),
+      videoActive: peer.videoStreaming || peer.videoStartPending,
     };
   };
   const bots = [describe(botId, bot)];
@@ -358,7 +363,19 @@ export async function onTextMessage(
   const peers = commandChannelId ? channelBots(context, botId, bot, commandChannelId) : [];
   if (peers.length > 1) {
     const target = parseBotTarget(command, rawArgs, peers);
-    if (chooseCommandBot(peers, target.botId) !== botId) return;
+    const selectedBotId = chooseMediaCommandBot(
+      peers, target.botId, command
+    );
+
+    console.log(
+      `[MediaRouting V1] cid=${commandChannelId} command=!${command} ` +
+      `receiver=${botId} selected=${selectedBotId} ` +
+      `peers=${peers.map(p =>
+        `${p.id}:${p.videoActive ? 'video' : p.musicActive ? 'music' : 'idle'}`
+      ).join(',')}`
+    );
+
+    if (selectedBotId !== botId) return;
     const cfg = context.botChannelConfig.get(botId);
     if (
       cfg &&
@@ -486,8 +503,14 @@ export async function onTextMessage(
         case 'channels':
           await context.handleChannels(bot, userClid, args);
           break;
+        case 'watch':
+          await handleWatch(context, bot, userClid, args);
+          break;
         case 'tv':
+          await handleLocalTv(context, bot, userClid, args);
+          break;
         case 'iptv':
+          clearLocalTv(bot);
           await context.handleTv(bot, userClid, args);
           break;
         case 'lyrics':
